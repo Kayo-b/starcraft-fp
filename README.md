@@ -11,8 +11,8 @@ Status: **prototype v0.4**. First-person view over OpenBW state with Remastered 
 
 ## Modes (`fp_play`)
     ./run.sh                          # watch the bundled demo replay from inside the world (starts at frame 6000)
-    ./run.sh --fps                    # FPS wave mode on GAME_MAP, order-driven movement (the default)
-    ./run.sh --fps --fps-move-shoot   # FPS wave mode with free FPS-style movement: walk and shoot at the same time
+    ./run.sh --fps                    # FPS wave mode on GAME_MAP, free movement: walk and shoot at the same time
+    ./run.sh --fps --fps-order-move   # FPS wave mode with StarCraft move orders instead (the hero stands still to shoot)
     ./run.sh --game MAP               # live RTS-style sandbox: possess a unit, give orders
     ./run.sh --host / --join HOST     # 1v1 over the network: a hero and a base each (see Multiplayer below)
     ./run.sh --inspect                # one Marine standing on GAME_MAP, the camera circling it (--inspect-unit ID: another unit)
@@ -27,22 +27,30 @@ run gets `--weapons "$WEAPONS_DIR"` when that directory exists (without it there
 You are Jim Raynor's Marine (`--race protoss`: Fenix's Dragoon, `--race zerg`: Hunter-Killer). Waves of the enemy race (`--enemy`,
 default protoss) hunt you. The camera is locked to the hero; V or F step out of it to watch from above (the hero fights on its own
 meanwhile; you can order it around there), F goes back into it.
-- **Movement, order-driven (default)**: WASD issues short StarCraft move orders in the direction you face (pathing and collision are
-  OpenBW's); RMB is a smart order at the crosshair (move to the floor point, or attack the unit). Shots are attack orders, so the hero
-  stands still while firing at a target in range: a StarCraft unit cannot move and shoot at once.
-- **Movement, free (`--fps-move-shoot`, experimental)**: WASD drives the hero directly with velocity physics (acceleration, friction,
-  wall slide) in any direction, with no orders, so you can walk and shoot at the same time. RMB sets an auto-walk goal at the crosshair
-  floor point (any WASD input cancels it). Damage goes straight through OpenBW's weapon-hit resolution. Top speed is fixed at 192 px/s.
-  The physics runs once per simulation frame in integers (1/256 px) and the input goes in as commands, so it also works in a
-  multiplayer game; the camera is drawn between frames, ahead of the simulation by the input on its way (see Multiplayer).
+- **Movement, free (the default)**: WASD drives the hero directly with velocity physics (acceleration, friction, wall slide) in any
+  direction, with no orders, so you can walk and shoot at the same time. RMB sets an auto-walk goal at the crosshair floor point (any
+  WASD input cancels it). Damage goes straight through OpenBW's weapon-hit resolution. Top speed 192 px/s at the default `--speed 90`,
+  in proportion to it. The hero collides with buildings (any owner; mineral fields and geysers too) and with other players' ground
+  units, sliding along them; your own units do not block it, and a hero standing in a unit's box can always walk out. The physics runs
+  once per simulation frame in integers (1/256 px) and the input goes in as commands, so it also works in a multiplayer game; the
+  camera is drawn between frames, ahead of the simulation by the input on its way (see Multiplayer). `--fps-move-shoot` is accepted
+  as an alias.
+- **Movement, order-driven (`--fps-order-move`)**: WASD issues short StarCraft move orders in the direction you face (pathing and
+  collision are OpenBW's); RMB is a smart order at the crosshair (move to the floor point, or attack the unit). Shots are attack
+  orders, so the hero stands still while firing at a target in range: a StarCraft unit cannot move and shoot at once.
 - **Shooting**: mouse aims, hold LMB to fire at the enemy under the crosshair (small aim assist; no shooting through walls). The hero
   only fires while the trigger is held (StarCraft units normally auto-attack). Crosshair: green = enemy in weapon range, red = enemy
   out of range; firing out of range still shoots and always misses (with a bullet-impact sound from the mod).
 - **Enemies**: melee units first (Zealots vs Protoss, Zerglings vs Zerg; 2 per wave, growing to 6), ranged ones
   (Dragoons, Hydralisks) join from wave 3 (up to 3). Against Terran it is the other way round: Marines from wave 1, Firebats join from wave 3. A wave spawns 420-760 px away, reachable and spread out, once the previous
   one is cleared and at least 8 s have passed. The AI is our own and simple (OpenBW has none): every enemy keeps attacking the hero.
-- **HUD**: wave, kills and enemies alive; HP bar; name/owner/HP of the unit under the crosshair; red flash when hit. R restarts (also
-  after "YOU DIED").
+- **Feedback**: a tracer for every shot (a miss falls short), a puff where a shot lands, a hit marker on the crosshair (red on a
+  kill), a red mark at the view's edge toward whoever hit you, and red pulsing edges below 30% HP. All drawn from what the game
+  shows, nothing sent as a command.
+- **HUD**: wave, kills and enemies alive; HP bar; name/owner/HP of the unit under the crosshair; red flash when hit; a minimap
+  (top left: terrain, unit dots, you and your view cone); a compass (bearing 0 = the map's top); H lists the controls (in every
+  mode). R restarts (also after "YOU DIED"). `--fov DEG` (40..120, default 66) and `--sens X` (0.1..10, default 1) set the view
+  width and the mouse rate.
 - **Tuning** (percent of the StarCraft data, 10..1000): `--fire-rate N` and `--range N` (default 200 each), `--speed N` (movement
   speed, default 90; order-driven mode only).
 
@@ -181,7 +189,9 @@ free movement, plus a single-player FPS game, each frame's state as recorded; bu
 Window tests (they open a window briefly): `fp_play ... --selftest-input` for replay, `--game MAP` and `--game MAP --fps --weapons MOD_DIR`
 (use `SDL_AUDIODRIVER=dummy` to stay silent); `--autotest` checks collision against OpenBW `is_walkable`. Multiplayer: start
 `--game MAP --host PORT --selftest-input` and `--game MAP --join 127.0.0.1:PORT --selftest-input` together; both must pass
-(add `--fps-move-shoot` to both for free movement: W walks the hero, the camera stays on it, releasing W stops it). Each writes its
+(free movement, the default: W walks the hero, the camera stays on it, releasing W stops it; `--fps-order-move` on both for order
+mode). The FPS self-test also checks the feedback (tracers, puff, kill marker, no marker on misses, the damage mark for a hit from
+behind, the low-HP edges), the minimap's cone, the compass, H and `--fov`. Each writes its
 recording into `replays/`; `--watch FILE --selftest-input` plays one: the views switch, it plays to its end, every frame as recorded.
 Each self-test also goes into the top-down view: in a replay V, scrolling, the wheel, a click following a unit and the minimap; in
 the sandbox a click selecting the Command Center, a box selecting SCVs and RMB sending them; with a hero V (or F in multiplayer) to
@@ -194,17 +204,14 @@ prints what a map's terrain data says (levels, unwalkable regions, cv5 types, cl
 
 ## Roadmap / possible goals
 The working plan, with milestones and their status, is [`docs/PLAN.md`](docs/PLAN.md). Ideas beyond it:
-- **Hero + squad mode** (idea, not started): play as one hero unit in first person while commanding other units (move, attack-move, hold position,
-  follow) and fighting alongside them. Looks achievable: possession, crosshair picking and OpenBW's order API (`action_order`, `action_hold_position`,
-  `action_stop`) already exist here. Needs: a squad concept (OpenBW selects at most 12 units per order, so group in 12s), an order wheel or hotkeys that
-  target the crosshair ("attack here", "move here", "hold", "follow me"), squad unit AI so they do not stand idle, and a minimap/ally markers in the HUD.
+- The game modes ahead (spec-ops missions in StarCraft's own triggers; the first-person commander with a production director and
+  squads; later the campaigns) are the roadmap in `docs/PLAN.md`, tracked as OpenSpec changes under `openspec/`.
 - Weapons beyond the Boltgun (shotgun, heavy bolter, ...: art is in the mod), distinct damage/cooldown per weapon (needs a mod-side weapon layer
   because StarCraft's weapon stats are per unit type), more enemy types and waves, pickups.
 - Shadows and the other sprite layers (overlays); rendering the upper cliff tiers.
 - Fidelity test against a Remastered-recorded replay with a known outcome.
-- Known design risks: the default order-driven movement is not twitchy like Doom and cannot move and shoot at once (`--fps-move-shoot`
-  fixes both by bypassing StarCraft movement for the hero, which then ignores unit collision); the art is isometric so billboards look
-  viewed from above; only one cliff step is drawn, so tall height differences look flat.
+- Known design risks: the art is isometric so billboards look viewed from above; only one cliff step is drawn, so tall height
+  differences look flat.
 
 ## Build / run (still frames)
     make                                  # needs OpenBW headers: OPENBW_DIR=../starcraft-data/openbw
@@ -285,8 +292,10 @@ The working plan, with milestones and their status, is [`docs/PLAN.md`](docs/PLA
   capture and ESC toggle, speed keys) has NOT been exercised by a person.
 
 ## Known limits
-- The free camera and the `--fps-move-shoot` hero collide with terrain only (not units/buildings/resources); a possessed unit and the
-  order-driven FPS hero collide like any StarCraft unit.
+- The free camera collides with terrain only; the free-moving hero also with buildings and other players' ground units (not its
+  own); a possessed unit and the order-driven FPS hero collide like any StarCraft unit. Near a moving unit the camera's prediction
+  of the hero can be off for a frame (the simulation corrects it).
+- Enemy projectiles and impacts are not drawn in first person yet (M4); the hero's own tracers and puffs are.
 - Block faces (artificial tilesets) read their art inward from the face; doodads are mounds or blocks until M5 stands them up. Creep effects and water animation are not drawn. Beyond the map edge the world continues as a darkened mirror image of the map,
   then a plain ground plane (scenery only: nothing can go there).
 - Walkability and height levels are read once per map load; creep-induced changes during play are not tracked.

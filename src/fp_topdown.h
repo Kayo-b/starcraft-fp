@@ -6,6 +6,7 @@
 #pragma once
 #include "fp_render.h"
 #include <array>
+#include <functional>
 #include <set>
 #include <unordered_map>
 
@@ -67,9 +68,30 @@ public:
 	// the viewer's snapshot): each tile's colour (its art's average; creep's for creep), dimmed by the fog of war, the units
 	// the viewer sees as dots in their players' colours (minerals and geysers cyan), the view's outline.
 	void minimap(const Renderer& r, uint32_t* fb, int x0, int y0, int size) {
+		draw_minimap(r, fb, W_, H_, x0, y0, size, [&](const std::function<void(int, int, uint32_t)>& put, const std::function<void(double, double, int&, int&)>& at) {
+			int ax, ay, bx, by; at(view_.x - W_ / 2.0 / view_.zoom, view_.y - H_ / 2.0 / view_.zoom, ax, ay); at(view_.x + W_ / 2.0 / view_.zoom, view_.y + H_ / 2.0 / view_.zoom, bx, by);
+			for (int x = ax; x <= bx; ++x) { put(x, ay, 0xFFFFFFFFu); put(x, by, 0xFFFFFFFFu); }
+			for (int y = ay; y <= by; ++y) { put(ax, y, 0xFFFFFFFFu); put(bx, y, 0xFFFFFFFFu); } });
+	}
+	// The minimap in a first-person frame (fw x fh px): the camera as a white dot with its view cone (fov degrees wide)
+	// instead of the top-down view's rectangle. cone_apex(): where the dot was drawn (frame px), for tests.
+	void minimap_fp(const Renderer& r, uint32_t* fb, int fw, int fh, int x0, int y0, int size, const Camera& cam, double fov) {
+		draw_minimap(r, fb, fw, fh, x0, y0, size, [&](const std::function<void(int, int, uint32_t)>& put, const std::function<void(double, double, int&, int&)>& at) {
+			const double PI = 3.14159265358979323846; int cx, cy; at(cam.x, cam.y, cx, cy); apex_ = {cx, cy};
+			int len = std::max(6, size / 6);
+			for (double side : {-0.5, 0.5}) { double a = (cam.heading + side * fov) * PI / 180;
+				for (int i = 0; i <= len; ++i) put(cx + (int)std::lround(std::cos(a) * i), cy + (int)std::lround(std::sin(a) * i), 0xFFFFFFFFu); }
+			for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) put(cx + dx, cy + dy, 0xFFFFFFFFu); });
+	}
+	std::pair<int, int> cone_apex() const { return apex_; }
+
+	// Shared by both: the terrain (dimmed by the fog of war), resource and unit dots, then `marker` (the camera), then a
+	// grey frame. put(x, y, colour) writes a frame pixel; at(map x, map y, x, y) gives a map point's frame pixel.
+	void draw_minimap(const Renderer& r, uint32_t* fb, int fw, int fh, int x0, int y0, int size,
+	                  const std::function<void(const std::function<void(int, int, uint32_t)>&, const std::function<void(double, double, int&, int&)>&)>& marker) {
 		const int tw = (int)gs_.map_tile_width, th = (int)gs_.map_tile_height; const double k = (double)size / std::max(tw, th); // px per tile
 		const int w = (int)std::lround(tw * k), h = (int)std::lround(th * k); mm_ = {x0, y0, w, h};
-		auto put = [&](int x, int y, uint32_t c) { if (x >= 0 && y >= 0 && x < W_ && y < H_) fb[(size_t)y * W_ + x] = c; };
+		auto put = [&](int x, int y, uint32_t c) { if (x >= 0 && y >= 0 && x < fw && y < fh) fb[(size_t)y * fw + x] = c; };
 		if (mm_tiles_.size() != (size_t)tw * th || st_.current_frame - mm_frame_ >= 24 || st_.current_frame < mm_frame_) { // the tiles' colours, again every second (creep spreads)
 			mm_tiles_.resize((size_t)tw * th); mm_frame_ = st_.current_frame;
 			for (size_t i = 0; i < mm_tiles_.size(); ++i) { size_t mt = st_.tiles_mega_tile_index[i]; if ((st_.tiles[i].flags & tile_t::flag_has_creep) && gs_.cv5.size() > 1) mt = gs_.cv5[1].mega_tile_index[0]; mm_tiles_[i] = tile_colour(mt); }
@@ -86,9 +108,7 @@ public:
 			for (int yy = cy - d / 2; yy < cy - d / 2 + d; ++yy) for (int xx = cx - d / 2; xx < cx - d / 2 + d; ++xx) if (xx >= x0 && yy >= y0 && xx < x0 + w && yy < y0 + h) put(xx, yy, c);
 		}
 		auto at = [&](double mx, double my, int& x, int& y) { x = x0 + (int)std::lround(std::max(0.0, std::min((double)tw * 32, mx)) / 32 * k); y = y0 + (int)std::lround(std::max(0.0, std::min((double)th * 32, my)) / 32 * k); };
-		int ax, ay, bx, by; at(view_.x - W_ / 2.0 / view_.zoom, view_.y - H_ / 2.0 / view_.zoom, ax, ay); at(view_.x + W_ / 2.0 / view_.zoom, view_.y + H_ / 2.0 / view_.zoom, bx, by);
-		for (int x = ax; x <= bx; ++x) { put(x, ay, 0xFFFFFFFFu); put(x, by, 0xFFFFFFFFu); }
-		for (int y = ay; y <= by; ++y) { put(ax, y, 0xFFFFFFFFu); put(bx, y, 0xFFFFFFFFu); }
+		marker(put, at);
 		for (int x = x0 - 1; x <= x0 + w; ++x) { put(x, y0 - 1, 0xFF606060u); put(x, y0 + h, 0xFF606060u); }
 		for (int y = y0 - 1; y <= y0 + h; ++y) { put(x0 - 1, y, 0xFF606060u); put(x0 + w, y, 0xFF606060u); }
 	}
@@ -417,7 +437,7 @@ private:
 	std::vector<Item> items_; std::vector<Bar> bars_; std::vector<int> by_sprite_; std::vector<uint8_t> unit_sprite_;
 	TopView view_; const Renderer* r_ = nullptr;
 	std::unordered_map<size_t, uint32_t> tile_colours_; std::array<int, 4> mm_{}; // the minimap's last place (x, y, w, h)
-	std::vector<uint32_t> mm_tiles_, mm_lit_; int mm_frame_ = 0;
+	std::vector<uint32_t> mm_tiles_, mm_lit_; int mm_frame_ = 0; std::pair<int, int> apex_{-1, -1}; // the first-person minimap's camera dot
 };
 
 } // namespace fp

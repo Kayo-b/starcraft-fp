@@ -17,11 +17,12 @@
 //
 // Multiplayer options: --latency N|auto (host: frames between a command and its effect, 1..8; default auto, picked from
 //   the round trip measured in the lobby; the joiner takes the host's), --name NAME. Pause, sim speed and restart are off;
-//   --fire-rate/--range/--speed/--fps-move-shoot must match the other player's. With --fps-move-shoot the camera shows
+//   --fire-rate/--range/--speed/--fps-order-move must match the other player's. In free movement (the default) the camera shows
 //   your hero where your input is taking it (no wait for the latency). The game is recorded into replays/ (see --watch);
 //   --record FILE names the file, --no-record skips it. --record FILE also records a single-player game.
 //
-// FPS options: --weapons MOD_DIR (gun art/sounds), --fps-move-shoot (free movement: walk and shoot at once),
+// FPS options: --weapons MOD_DIR (gun art/sounds), --fps-order-move (StarCraft move orders instead of free movement;
+//   --fps-move-shoot, free movement, is the default and kept as an alias),
 //   --fire-rate N / --range N / --speed N (percent of the StarCraft data, 10..1000)
 // Other options: --race R, --enemy R, --res WxH, --window WxH, --fullscreen, --sim-speed X, --start-frame N,
 //   --no-capture, --no-vsync, --view-dist PX, --eye PX, --level-h PX, --selftest-input, --autotest [--screenshot F.ppm],
@@ -47,6 +48,7 @@
 #include "fp_game.h"
 #include "fp_fps.h"
 #include "fp_weapon.h"
+#include "fp_feedback.h"
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include <algorithm>
@@ -66,8 +68,8 @@ using Clock = std::chrono::steady_clock;
 
 
 struct Args {
-	std::string data, input, game_map, screenshot, weapons, models, eyelevel; bool replay = true, topdown = false, autotest = false, fullscreen = false, no_capture = false, selftest_input = false, fps = false, direct = false, no_vsync = false, model_units = false, inspect = false; int fire_rate = 200, range_pct = 200, speed_pct = 90, inspect_type = 0;
-	int rw = 640, rh = 400, ww = 1280, wh = 800, start_frame = 0; double speed = 1.0;
+	std::string data, input, game_map, screenshot, weapons, models, eyelevel; bool replay = true, topdown = false, autotest = false, fullscreen = false, no_capture = false, selftest_input = false, fps = false, direct = true, order_move = false, no_vsync = false, model_units = false, inspect = false; int fire_rate = 200, range_pct = 200, speed_pct = 90, inspect_type = 0;
+	int rw = 640, rh = 400, ww = 1280, wh = 800, start_frame = 0; double speed = 1.0, sens = 1.0; // sens: mouse turn/look rate (--sens)
 	race_t race = race_t::terran, enemy = race_t::protoss;
 	RenderParams rp;
 	bool net = false; NetOptions netopt; // --host / --join
@@ -361,7 +363,8 @@ int main(int argc, char** argv) {
 		else if (k == "--fire-rate") a.fire_rate = atoi(next());
 		else if (k == "--range") a.range_pct = atoi(next());
 		else if (k == "--speed") a.speed_pct = atoi(next());
-		else if (k == "--fps-move-shoot") a.direct = true;
+		else if (k == "--fps-move-shoot") a.direct = true; // the default since fp-feel; kept as an alias
+		else if (k == "--fps-order-move") { a.direct = false; a.order_move = true; }
 		else if (k == "--no-vsync") a.no_vsync = true;
 		else if (k == "--weapons") a.weapons = next();
 		else if (k == "--race") a.race = parse_race(next());
@@ -383,6 +386,8 @@ int main(int argc, char** argv) {
 		else if (k == "--inspect-unit") { a.inspect = true; a.inspect_type = atoi(next()); }
 		else if (k == "--eye") a.rp.eye_h = atof(next());
 		else if (k == "--level-h") a.rp.level_h = atof(next());
+		else if (k == "--fov") a.rp.fov = atof(next());
+		else if (k == "--sens") a.sens = atof(next());
 		else if (k == "--host") { a.net = true; a.netopt.host = true; // optional port
 			if (i + 1 < argc && argv[i + 1][0] && std::all_of(argv[i + 1], argv[i + 1] + strlen(argv[i + 1]), [](char c) { return std::isdigit((unsigned char)c) != 0; })) a.netopt.port = atoi(argv[++i]); }
 		else if (k == "--join") { a.net = true; a.netopt.host = false; std::string hp = next(); size_t c = hp.rfind(':');
@@ -403,6 +408,8 @@ int main(int argc, char** argv) {
 	if (a.range_pct < 10 || a.range_pct > 1000) die("--range must be 10..1000 (percent of the StarCraft weapon range)");
 	if (a.speed_pct < 10 || a.speed_pct > 1000) die("--speed must be 10..1000 (percent of the StarCraft movement speed)");
 	if (a.speed < 0.125 || a.speed > 16) die("--sim-speed must be 0.125..16 (the = / - keys use the same range)");
+	if (a.rp.fov < 40 || a.rp.fov > 120) die("--fov must be 40..120 (degrees across the view)");
+	if (a.sens < 0.1 || a.sens > 10) die("--sens must be 0.1..10 (1 = the default mouse rate)");
 	if (a.rp.view_dist < 200 || a.rp.eye_h < 1 || a.rp.level_h < 8) die("--view-dist must be >= 200, --eye >= 1, --level-h >= 8 (px)");
 	if (a.net) {
 		if (a.game_map.empty()) die("--host / --join need --game MAP (the same map file on both computers)");
@@ -414,7 +421,7 @@ int main(int argc, char** argv) {
 		a.fps = true; a.speed = 1.0; a.netopt.wait_seconds = a.netopt.host ? 0 : 60; // the host waits for a player; a joiner retries for a minute
 		if (a.netopt.name == "player") if (const char* u = getenv("USER")) if (*u) a.netopt.name = u;
 	}
-	if (a.data.empty() || (a.input.empty() && a.game_map.empty() && a.watch.empty())) die("usage: fp_play --data DIR (--replay FILE | --game MAP [--race R] [--enemy R] [(--host [PORT] [--latency N|auto] | --join HOST[:PORT]) [--name NAME] [--no-record]] [--record FILE.fpr] [--fps [--weapons MOD_DIR] [--fps-move-shoot] [--fire-rate N] [--range N] [--speed N]] | --game MAP --inspect [--inspect-unit ID] | --map FILE | --watch FILE.fpr [--game MAP]) [--res WxH] [--window WxH] [--sim-speed X] [--start-frame N] [--fullscreen] [--no-capture] [--no-vsync] [--view-dist PX] [--eye PX] [--level-h PX] [--models DIR [--model-units]] [--eyelevel DIR] [--topdown] [--selftest-input] [--autotest [--screenshot F.ppm]]");
+	if (a.data.empty() || (a.input.empty() && a.game_map.empty() && a.watch.empty())) die("usage: fp_play --data DIR (--replay FILE | --game MAP [--race R] [--enemy R] [(--host [PORT] [--latency N|auto] | --join HOST[:PORT]) [--name NAME] [--no-record]] [--record FILE.fpr] [--fps [--weapons MOD_DIR] [--fps-order-move] [--fire-rate N] [--range N] [--speed N]] | --game MAP --inspect [--inspect-unit ID] | --map FILE | --watch FILE.fpr [--game MAP]) [--res WxH] [--window WxH] [--sim-speed X] [--start-frame N] [--fullscreen] [--no-capture] [--no-vsync] [--view-dist PX] [--eye PX] [--level-h PX] [--fov DEG] [--sens X] [--models DIR [--model-units]] [--eyelevel DIR] [--topdown] [--selftest-input] [--autotest [--screenshot F.ppm]]");
 	try {
 		Assets assets(a.data);
 		if (!a.eyelevel.empty()) assets.set_eyelevel_dir(a.eyelevel);
@@ -461,6 +468,8 @@ int main(int argc, char** argv) {
 		Pick pick; Overlay ov; bool moving = false; int last_move_order = -100;
 		double orb_dist = 56; bool orb_auto = true; const double kOrbitDegPerSec = 24; // --inspect: camera distance, circling on/off
 		bool firing = false, fire_ready = false, enemy_aimed = false; int last_shots = 0, last_hp = -1, pain_plays = 0, death_plays = 0; double flash = 0, pain_cd = 0; bool dead_seen = false;
+		bool help = false; std::string compass_mark; // H: the controls overlay; the cardinal mark at the compass's centre (tests)
+		Feedback fx; const unit_t* last_tgt = nullptr; // tracers, impact puffs, hit marker, damage direction, low HP (fp_feedback.h); the last target aimed at
 		// Multiplayer: commanding the base (free camera, game-mode controls) instead of playing the hero; when to say that
 		// this game waits for the other player's; the hero last followed (a respawned hero is a new unit).
 		bool commander = false; WaitIndicator wait; int last_hero_id = -1;
@@ -675,7 +684,10 @@ int main(int argc, char** argv) {
 				st.check("right-click on the floor sends them there (" + std::to_string(n) + " of " + std::to_string(boxed.size()) + " arrived)", n >= 1); shot("_topdown"); });
 			K(17.8, "V", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_V, SDLK_v); });
 			K(18.0, "check first person", [&] { st.check("V again: back in first person", !topdown); });
-			K(18.1, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
+			K(18.2, "H", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_H, SDLK_h); });
+			K(18.3, "check help", [&] { st.check("H shows the controls", help); push_key(SDL_KEYDOWN, SDL_SCANCODE_H, SDLK_h); });
+			K(18.4, "check help closed", [&] { st.check("H again hides them", !help); });
+			K(18.5, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
 
 		if (inspect_test) { // inspect plan: the camera circles a unit that stands still; Space, W, L through real input events
@@ -711,43 +723,70 @@ int main(int argc, char** argv) {
 			static unit_id zid{}; static int hp_before = 0; static bool vm_ok = false; (void)hp_before;
 			K(0.5, "spawn an enemy in front", [&] { unit_t* h = F_().player(); const double PI = 3.14159265358979323846, r = v.cam.heading * PI / 180; unit_t* z = nullptr;
 				for (double d : {100.0, 90.0, 110.0, 80.0}) { if (z) break; z = G().spawn(UnitTypes::Zerg_Zergling, xy{(int)(h->sprite->position.x + std::cos(r) * d), (int)(h->sprite->position.y + std::sin(r) * d)}, G().enemy()); }
-				if (z) zid = G().fn().get_unit_id(z); vm_ok = vm.loaded(); st.check("spawned a Zergling in front of the hero", z != nullptr); });
+				if (z) zid = G().fn().get_unit_id(z); vm_ok = vm.loaded(); st.check("spawned a Zergling in front of the hero", z != nullptr);
+				if (!a.order_move) st.check("free movement is the FPS default (no movement option given)", F_().direct()); });
 			K(1.2, "check crosshair", [&] { unit_t* z = G().fn().get_unit(zid); shot("_crosshair");
 				st.check("crosshair is green on an enemy in weapon range", ov.crosshair == 0xFF40FF40);
+				{ int x0, y0, x1, y1; double sx, sy, d; bool in = z && s.r->billboard(v.cam, z, x0, y0, x1, y1) && s.r->project(v.cam, z->sprite->position.x, z->sprite->position.y, 6, sx, sy, d) && sx >= x0 && sx < x1 && sy >= y0 && sy < y1;
+				  st.check("the projection of the Zergling's chest lies on its drawn billboard", in); }
+				{ auto ap = td->cone_apex(); double mx = -1, my = -1; unit_t* h = F_().player(); bool on = h && td->on_minimap(ap.first, ap.second, mx, my);
+				  st.check(bwgame::format("the first-person minimap marks the hero with its view cone (%.0f,%.0f on the map for the hero at %d,%d)", mx, my, h ? h->sprite->position.x : -1, h ? h->sprite->position.y : -1).c_str(),
+				           on && std::hypot(mx - h->sprite->position.x, my - h->sprite->position.y) < 80 && fb[(size_t)ap.second * a.rw + ap.first] == 0xFFFFFFFFu); }
+				st.check(bwgame::format("the field of view is --fov's (%.0f degrees)", s.r->params().fov).c_str(), s.r->params().fov == a.rp.fov);
 				st.check("trigger up: the idle hero does not auto-fire", z && F_().shots == 0 && (int)z->hp.integer_part() == (int)z->unit_type->hitpoints.integer_part()); });
 			K(1.3, "LMB down", [&] { push_button(SDL_BUTTON_LEFT); });
 			K(3.0, "check kill", [&] { st.check("holding the left button kills the enemy under the crosshair (" + std::to_string(F_().shots) + " shots)", G().fn().get_unit(zid) == nullptr && F_().shots >= 1);
 				if (vm_ok) st.check("every shot started the gun animation (" + std::to_string(vm.shots) + " of " + std::to_string(F_().shots) + ")", vm.shots == F_().shots);
-				if (vm_ok && have_audio) st.check("every shot played the fire sound and the extra layer (" + std::to_string(audio.started()) + " voices)", audio.started() >= 2 * F_().shots); });
+				if (vm_ok && have_audio) st.check("every shot played the fire sound and the extra layer (" + std::to_string(audio.started()) + " voices)", audio.started() >= 2 * F_().shots);
+				st.check(bwgame::format("a tracer for every shot (%d tracers, %d shots), a puff where shots landed (%d), a red hit marker for the kill (%d)", fx.tracers, F_().shots, fx.puffs, fx.kill_markers).c_str(),
+				         fx.tracers >= F_().shots && fx.puffs >= 1 && fx.kill_markers >= 1); });
 			K(3.1, "LMB up", [&] { push_button_up(SDL_BUTTON_LEFT); });
+			static int markers0 = 0; static unit_id behind_id{};
+			K(3.15, "an enemy behind", [&] { unit_t* h = F_().player(); if (!h) { st.check(std::string("hero alive for the damage-direction check"), false); return; }
+				for (const UnitView& u : s.r->units()) if (u.owner == G().enemy() && u.src && !G().fn().unit_dying(u.src)) G().fn().kill_unit(const_cast<unit_t*>(u.src)); // waves too: one attacker only
+				h->hp = h->unit_type->hitpoints;
+				const double PI = 3.14159265358979323846, r = (v.cam.heading + 180) * PI / 180; unit_t* z = nullptr;
+				for (double d : {30.0, 40.0, 24.0, 50.0}) { if (z) break; z = G().spawn(UnitTypes::Zerg_Zergling, xy{(int)(h->sprite->position.x + std::cos(r) * d), (int)(h->sprite->position.y + std::sin(r) * d)}, G().enemy()); }
+				if (z) { behind_id = G().fn().get_unit_id(z); G().attack_as(G().enemy(), z, h); } });
+			K(3.5, "check damage direction", [&] { st.check(bwgame::format("hit from behind, the damage indicator is at the bottom edge (edge %d, HP %d of %d)", fx.edge(v.cam.heading), F_().player_hp(), F_().player_max_hp()).c_str(), fx.edge(v.cam.heading) == 2);
+				if (unit_t* h = F_().player()) h->hp = fp8::integer(std::max(1, F_().player_max_hp() / 5)); });
+			K(3.6, "check low HP", [&] { st.check(bwgame::format("under 30%% HP the view's edges pulse red (HP %d of %d)", F_().player_hp(), F_().player_max_hp()).c_str(), F_().alive() && fx.low_hp);
+				if (unit_t* z = G().fn().get_unit(behind_id)) G().fn().kill_unit(z);
+				if (unit_t* h = F_().player()) h->hp = h->unit_type->hitpoints; });
 			static unit_id farid{}; static int far_hp0 = 0;
-			K(3.2, "spawn a far enemy", [&] { unit_t* h = F_().player(); if (!h) { st.check(std::string("hero alive to spawn the far enemy"), false); return; }
+			K(3.7, "spawn a far enemy", [&] { unit_t* h = F_().player(); if (!h) { st.check(std::string("hero alive to spawn the far enemy"), false); return; }
 				const double PI = 3.14159265358979323846, r = v.cam.heading * PI / 180; unit_t* z = nullptr;
 				for (double d : {450.0, 430.0, 470.0}) { if (z) break; z = G().spawn(UnitTypes::Zerg_Zergling, xy{(int)(h->sprite->position.x + std::cos(r) * d), (int)(h->sprite->position.y + std::sin(r) * d)}, G().enemy()); }
 				if (z) { farid = G().fn().get_unit_id(z); far_hp0 = (int)z->hp.integer_part(); }
 				st.check("spawned a Zergling beyond weapon range", z != nullptr);
 				if (vm_ok && have_audio) st.check("being hit played a pain voice (" + std::to_string(pain_plays) + ")", pain_plays >= 1); });
-			K(3.5, "check red crosshair", [&] { st.check("crosshair is red on an enemy out of range", ov.crosshair == 0xFFFF3030); });
-			K(3.6, "LMB down (miss)", [&] { push_button(SDL_BUTTON_LEFT); });
-			K(5.2, "check miss", [&] { unit_t* z = G().fn().get_unit(farid);
+			K(4.0, "check red crosshair", [&] { st.check("crosshair is red on an enemy out of range", ov.crosshair == 0xFFFF3030); });
+			K(4.1, "LMB down (miss)", [&] { markers0 = fx.markers; push_button(SDL_BUTTON_LEFT); });
+			K(5.7, "check miss", [&] { unit_t* z = G().fn().get_unit(farid);
 				st.check("firing out of range takes miss shots (" + std::to_string(F_().misses) + ")", F_().misses >= 1);
-				st.check("the far enemy is unhurt (HP " + std::to_string(far_hp0) + " -> " + std::to_string(z ? (int)z->hp.integer_part() : 0) + ")", z && (int)z->hp.integer_part() == far_hp0); });
-			K(5.3, "LMB up (miss)", [&] { push_button_up(SDL_BUTTON_LEFT); });
-			K(5.35, "screenshot", [&] { shot("_fight"); });
-			K(5.4, "overwhelm", [&] { unit_t* h = F_().player(); if (!h) return; for (int i = 0; i < 40; ++i) { unit_t* z = G().spawn(UnitTypes::Zerg_Zergling, xy{h->sprite->position.x + 20 + (i % 8) * 6, h->sprite->position.y + 22 + (i / 8) * 6}, G().enemy()); if (z) G().attack_as(G().enemy(), z, h); } });
-			K(7.0, "check death", [&] { st.check("the hero dies and the game notices", !F_().alive() && dead_seen);
+				st.check("the far enemy is unhurt (HP " + std::to_string(far_hp0) + " -> " + std::to_string(z ? (int)z->hp.integer_part() : 0) + ")", z && (int)z->hp.integer_part() == far_hp0);
+				st.check(bwgame::format("misses show no hit marker (%d before, %d after)", markers0, fx.markers).c_str(), fx.markers == markers0); });
+			K(5.8, "LMB up (miss)", [&] { push_button_up(SDL_BUTTON_LEFT); });
+			K(5.85, "screenshot", [&] { shot("_fight"); });
+			K(6.4, "overwhelm", [&] { unit_t* h = F_().player(); if (!h) return; for (int i = 0; i < 40; ++i) { unit_t* z = G().spawn(UnitTypes::Zerg_Zergling, xy{h->sprite->position.x + 20 + (i % 8) * 6, h->sprite->position.y + 22 + (i / 8) * 6}, G().enemy()); if (z) G().attack_as(G().enemy(), z, h); } });
+			K(8.0, "check death", [&] { st.check("the hero dies and the game notices", !F_().alive() && dead_seen);
 				if (vm_ok && have_audio) st.check("death played a voice line (" + std::to_string(death_plays) + ")", death_plays == 1); });
-			K(7.1, "restart", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_R, SDLK_r); });
-			K(7.6, "check restart", [&] { st.check("R restarts: a fresh hero at full HP (" + std::to_string(F_().player_hp()) + "/" + std::to_string(F_().player_max_hp()) + ")", F_().alive() && F_().player_hp() == F_().player_max_hp() && !dead_seen && v.follow != nullptr); });
+			K(8.1, "restart", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_R, SDLK_r); });
+			K(8.6, "check restart", [&] { st.check("R restarts: a fresh hero at full HP (" + std::to_string(F_().player_hp()) + "/" + std::to_string(F_().player_max_hp()) + ")", F_().alive() && F_().player_hp() == F_().player_max_hp() && !dead_seen && v.follow != nullptr); });
 			static int mode0 = -1;
-			K(8.3, "M", [&] { mode0 = s.r->model_mode(); push_key(SDL_KEYDOWN, SDL_SCANCODE_M, SDLK_m); });
-			K(8.5, "check M", [&] { if (s.models) st.check("M cycles the 3D models (" + std::to_string(mode0) + " -> " + std::to_string(s.r->model_mode()) + ")", s.r->model_mode() == (mode0 + 1) % 3);
+			K(9.3, "M", [&] { mode0 = s.r->model_mode(); push_key(SDL_KEYDOWN, SDL_SCANCODE_M, SDLK_m); });
+			K(9.5, "check M", [&] { if (s.models) st.check("M cycles the 3D models (" + std::to_string(mode0) + " -> " + std::to_string(s.r->model_mode()) + ")", s.r->model_mode() == (mode0 + 1) % 3);
 			                         else st.check("M without models says so", cmd.msg.find("No models") != std::string::npos); });
-			K(8.7, "V", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_V, SDLK_v); });
-			K(8.9, "check from above", [&] { st.check("V steps out of the hero to watch from above; it fights on its own", topdown && commander && F_().trigger_mode() == Fps::kTriggerFree && td->drawn() > 0); shot("_topdown"); });
-			K(9.0, "F", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_F, SDLK_f); });
-			K(9.2, "check hero", [&] { st.check("F: back in the hero, in first person", !topdown && !commander && v.follow == F_().player()); });
-			K(9.3, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
+			K(9.7, "V", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_V, SDLK_v); });
+			K(9.9, "check from above", [&] { st.check("V steps out of the hero to watch from above; it fights on its own", topdown && commander && F_().trigger_mode() == Fps::kTriggerFree && td->drawn() > 0); shot("_topdown"); });
+			K(10.0, "F", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_F, SDLK_f); });
+			K(10.2, "check hero", [&] { st.check("F: back in the hero, in first person", !topdown && !commander && v.follow == F_().player()); });
+			K(10.3, "face east", [&] { v.cam.heading = 0; });
+			K(10.45, "check compass", [&] { if (hud.ok) st.check("facing east (the map's right), the compass shows E at its centre (" + compass_mark + ")", compass_mark == "E"); });
+			K(10.5, "H", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_H, SDLK_h); });
+			K(10.6, "check help", [&] { st.check("H shows the controls", help); push_key(SDL_KEYDOWN, SDL_SCANCODE_H, SDLK_h); });
+			K(10.7, "check help closed", [&] { st.check("H again hides them", !help); });
+			K(10.8, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
 
 		if (net_test) { // multiplayer plan, run by both players' games (start both with --selftest-input)
@@ -776,7 +815,7 @@ int main(int argc, char** argv) {
 				K(4.0, "W down", [&] { auto at = s.fps->mover_position(s.game->owner()); x0 = at.first; y0 = at.second; push_key(SDL_KEYDOWN, SDL_SCANCODE_W, SDLK_w); });
 				K(4.6, "check walk", [&] { auto at = s.fps->mover_position(s.game->owner()); double d = std::hypot(at.first - x0, at.second - y0), lead = std::hypot(v.cam.x - at.first, v.cam.y - at.second);
 					st.check("W walks the hero (free movement: " + std::to_string((int)d) + " px)", d > 30);
-					st.check("the camera is on the hero, at most a few frames ahead (" + std::to_string((int)lead) + " px)", lead <= 4 * Fps::kTopSpeed / 256.0); });
+					st.check("the camera is on the hero, at most a few frames ahead (" + std::to_string((int)lead) + " px)", lead <= 4 * s.fps->top_speed() / 256.0); });
 				K(4.7, "W up", [&] { push_key(SDL_KEYUP, SDL_SCANCODE_W, SDLK_w); });
 				K(5.7, "check rest", [&] { /* friction stops it in about 0.6 s, plus the latency */ double sp = s.fps->speed(), lead = 0; auto at = s.fps->mover_position(s.game->owner()); lead = std::hypot(v.cam.x - at.first, v.cam.y - at.second);
 					st.check("releasing W stops the hero and the camera on it (" + std::to_string((int)sp) + " px/s, camera " + std::to_string((int)lead) + " px off)", sp < 2 && lead < 1); });
@@ -816,7 +855,7 @@ int main(int argc, char** argv) {
 				const bool input_ok = captured || a.selftest_input;
 				if (e.type == SDL_QUIT) run = false;
 				else if (topdown && (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEWHEEL)) td_mouse(e);
-				else if (e.type == SDL_MOUSEMOTION && input_ok) { v.cam.heading = std::fmod(v.cam.heading + e.motion.xrel * 0.15 + 360.0, 360.0); v.cam.pitch = std::max(-kMaxPitch * a.rh, std::min(kMaxPitch * a.rh, v.cam.pitch - e.motion.yrel * 0.8)); }
+				else if (e.type == SDL_MOUSEMOTION && input_ok) { v.cam.heading = std::fmod(v.cam.heading + e.motion.xrel * 0.15 * a.sens + 360.0, 360.0); v.cam.pitch = std::max(-kMaxPitch * a.rh, std::min(kMaxPitch * a.rh, v.cam.pitch - e.motion.yrel * 0.8 * a.sens)); }
 				else if (e.type == SDL_MOUSEWHEEL && s.inspecting) { orb_dist = std::max(20.0, std::min(600.0, orb_dist * std::pow(0.88, e.wheel.y))); }
 				else if (e.type == SDL_MOUSEBUTTONUP && s.fps && e.button.button == SDL_BUTTON_LEFT) { firing = false; }
 				else if (e.type == SDL_MOUSEBUTTONDOWN && input_ok && s.fps && !commander && e.button.button == SDL_BUTTON_LEFT) { firing = true; }
@@ -852,13 +891,14 @@ int main(int argc, char** argv) {
 						case SDLK_0: watch_as(0); break;
 						case SDLK_1: watch_as(1); break;
 						case SDLK_2: watch_as(2); break;
-						case SDLK_r: if (s.net()) { cmd.say("No restart in a multiplayer game"); break; } s.open(assets, a); make_td(); if (s.fps && commander) { commander = false; set_topdown(false); } pick = Pick{}; v.follow = nullptr; watch_slot = -1; /* the old game's units are gone: drop pointers into it */ v.spawn(*s.r); begin_game_view(); acc = 0; moving = false; firing = false; last_shots = 0; last_hp = -1; dead_seen = false; flash = 0; break;
+						case SDLK_r: if (s.net()) { cmd.say("No restart in a multiplayer game"); break; } s.open(assets, a); make_td(); if (s.fps && commander) { commander = false; set_topdown(false); } pick = Pick{}; v.follow = nullptr; watch_slot = -1; /* the old game's units are gone: drop pointers into it */ v.spawn(*s.r); begin_game_view(); acc = 0; moving = false; firing = false; last_shots = 0; last_hp = -1; dead_seen = false; flash = 0; fx.reset(); last_tgt = nullptr; break;
 						case SDLK_F12: if (topdown) save_ppm(bwgame::format("fp_shot_%03d.ppm", shots++), td_fb, td->width(), td->height()); else save_ppm(bwgame::format("fp_shot_%03d.ppm", shots++), fb, a.rw, a.rh); break;
 						case SDLK_m: if (s.models) { // cycle sprites only -> 3D buildings -> 3D buildings and units
 							static const char* names[3] = {"Models: off (sprites only)", "Models: buildings and minerals", "Models: buildings and units (experimental, not animated)"};
 							s.model_mode = (s.model_mode + 1) % 3; s.r->set_model_mode(s.model_mode); s.r->update_units(acc / sim_dt, 0); cmd.say(names[s.model_mode]);
 						} else cmd.say("No models loaded (run with --models DIR)"); break;
 						case SDLK_SPACE: if (s.inspecting) { orb_auto = !orb_auto; cmd.say(orb_auto ? "Circling" : "Circling stopped (A/D or the mouse turn around it)"); } break;
+						case SDLK_h: help = !help; break;
 						case SDLK_l: if (assets.eyelevel_count()) { s.eyelevel = !s.eyelevel; s.r->set_eyelevel(s.eyelevel);
 							cmd.say(s.eyelevel ? "Eye-level sprites: on" : "Eye-level sprites: off (original art)"); }
 							else cmd.say("No eye-level sprites loaded (run with --eyelevel DIR)"); break;
@@ -901,11 +941,14 @@ int main(int argc, char** argv) {
 					tgt = is_enemy(pick.unit) ? pick.unit : s.r->nearest_to_crosshair(v.cam, v.follow, 0.045 * a.rw, is_enemy); // crosshair target, with a little aim assist
 					enemy_aimed = tgt != nullptr; fire_ready = tgt && F.in_range(tgt);
 					if (firing && tgt) {
-					if (F.fire(const_cast<unit_t*>(tgt)) == Fps::ShotResult::miss) { vm.shoot(have_audio ? &audio : nullptr); vm.miss(have_audio ? &audio : nullptr); }
+					if (F.fire(const_cast<unit_t*>(tgt)) == Fps::ShotResult::miss) { vm.shoot(have_audio ? &audio : nullptr); vm.miss(have_audio ? &audio : nullptr); fx.shot(*s.game, tgt, false); }
 				}
 				}
 				ov.crosshair = fire_ready ? 0xFF40FF40 : enemy_aimed ? 0xFFFF3030 : 0xFFFFFFFF; // green: in weapon range, red: out of range
-				if (F.shots > last_shots) { for (int i = last_shots; i < F.shots; ++i) vm.shoot(have_audio ? &audio : nullptr); last_shots = F.shots; }
+				if (F.shots > last_shots) { for (int i = last_shots; i < F.shots; ++i) { vm.shoot(have_audio ? &audio : nullptr); fx.shot(*s.game, tgt ? tgt : last_tgt, true); } last_shots = F.shots; }
+				if (tgt) last_tgt = tgt;
+				if (last_tgt && !F.targetable(last_tgt)) last_tgt = nullptr;
+				fx.update(*s.game, dt, F.player_hp(), F.player_max_hp(), commander ? nullptr : hero, s.r->units(), s.game->enemy());
 				int hp = F.player_hp();
 				if (last_hp >= 0 && hp < last_hp && hp > 0) { flash = 0.35; if (pain_cd <= 0) { vm.pain(have_audio ? &audio : nullptr); ++pain_plays; pain_cd = 0.6; } }
 				if (!F.alive() && !dead_seen) { dead_seen = true; vm.death(have_audio ? &audio : nullptr); ++death_plays; }
@@ -965,7 +1008,8 @@ int main(int argc, char** argv) {
 				td->minimap(*s.r, td_fb.data(), 8, td->height() - 8 - td->height() / 4, td->height() / 4);
 				pick = Pick{}; double mx, my; td->to_map(tv, mouse_x, mouse_y, mx, my);
 				if (mouse_x >= 0 && mouse_y >= 0 && mouse_x < td->width() && mouse_y < td->height()) { pick.unit = td->unit_at(mouse_x, mouse_y); pick.ground = mx >= 0 && my >= 0 && mx < s.r->map_w() && my < s.r->map_h(); pick.gx = mx; pick.gy = my; }
-			} else { s.r->render(v.cam, v.follow, fb.data(), &ov); pick = s.r->pick_center(v.cam, v.follow); }
+			} else { s.r->render(v.cam, v.follow, fb.data(), &ov); pick = s.r->pick_center(v.cam, v.follow);
+				if (s.fps && !commander && v.follow) td->minimap_fp(*s.r, fb.data(), a.rw, a.rh, 8, a.rh / 9, a.rh / 4, v.cam, s.r->params().fov); } // the first-person minimap, view cone and all
 			render_ms = render_ms * 0.9 + 0.1 * std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 			if (topdown) SDL_UpdateTexture(td_tex, nullptr, td_fb.data(), td->width() * 4); else SDL_UpdateTexture(tex, nullptr, fb.data(), a.rw * 4);
 			SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren); // black letterbox (the HUD leaves other draw colours set)
@@ -973,6 +1017,7 @@ int main(int argc, char** argv) {
 			if (s.fps && !commander) {
 				vm.update(dt, (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_D]) && s.fps->alive());
 				if (s.fps->alive()) vm.draw(ren, dst);
+				fx.draw(ren, dst, a.rw, a.rh, *s.r, v.cam, dst.x + dst.w * 60 / 100, dst.y + dst.h * 80 / 100); // from the gun's muzzle
 				if (flash > 0) { SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND); SDL_SetRenderDrawColor(ren, 200, 0, 0, (Uint8)(flash / 0.35 * 110)); SDL_RenderFillRect(ren, &dst); }
 				if (!s.fps->alive()) { SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND); SDL_SetRenderDrawColor(ren, 90, 0, 0, 150); SDL_RenderFillRect(ren, &dst); }
 			}
@@ -1033,11 +1078,35 @@ int main(int argc, char** argv) {
 					if (topdown) { tx = dst.x + (int)(mouse_x * dst.w / td->width()) + 18; ty = dst.y + (int)(mouse_y * dst.h / td->height()) + 18; }
 					hud.text(tx, ty, bwgame::format("%s %s  %d/%d", cmd.name(u).c_str(), rel, u->hp.integer_part(), u->unit_type->hitpoints.integer_part()), white, true, false);
 				}
+				if (!topdown && !s.inspecting) { // the compass: the camera's bearing (0 north = the map's top), ticks every 15 degrees over 90
+					const int B = compass_bearing(v.cam.heading), cw = dst.w / 3, ccx = dst.x + dst.w / 2, cy = dst.y + pad + lh + 4, tick = std::max(4, sl / 3);
+					SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND); SDL_SetRenderDrawColor(ren, 0, 0, 0, 90); SDL_Rect bg{ccx - cw / 2, cy, cw, tick * 2 + sl}; SDL_RenderFillRect(ren, &bg);
+					compass_mark.clear();
+					for (int t = (B - 45) / 15 * 15 - 15; t <= B + 45; t += 15) { int d = t - B; if (d < -45 || d > 45) continue;
+						int x = ccx + d * cw / 90, tb = ((t % 360) + 360) % 360; bool card = tb % 90 == 0;
+						SDL_SetRenderDrawColor(ren, 230, 230, 230, 220); SDL_RenderDrawLine(ren, x, cy, x, cy + (card ? tick * 2 : tick));
+						if (card) { const char* nm = tb == 0 ? "N" : tb == 90 ? "E" : tb == 180 ? "S" : "W"; hud.text_center(x, cy + tick * 2, nm, tb == 0 ? SDL_Color{255, 120, 100, 255} : white, true); if (std::abs(d) <= 7) compass_mark = nm; } }
+					SDL_SetRenderDrawColor(ren, 255, 220, 80, 255); SDL_RenderDrawLine(ren, ccx, cy, ccx, cy + tick * 2 + sl);
+				}
+				if (help) { // the controls of this mode, one per line
+					std::vector<std::string> L;
+					if (topdown && s.live()) L = {"LMB select (drag: a box of your units)   RMB order the selection", "T worker   Y combat unit   B supply at the mouse   X stop   E into the selected unit", "WASD / arrows / the window edge scroll   wheel zoom   MMB drag   minimap: click to move, RMB to order", std::string("V first person") + (s.fps ? "   F your hero" : "")};
+					else if (topdown) L = {"LMB follow a unit   WASD / arrows / edge scroll   wheel zoom   MMB drag   minimap click", s.watch ? "1 / 2 a player's eyes   0 all of it   P pause   = / - speed" : "TAB next unit   F free   P pause   = / - speed   R restart", "V first person"};
+					else if (s.fps && !commander) L = {s.fps->direct() ? "WASD walk (free movement: walk and shoot at once)" : "WASD move (StarCraft move orders; the hero stands still to shoot)", "Mouse aim   LMB (hold) fire   RMB walk to the crosshair", s.net() ? "F command your base from above (your hero fights on its own)" : "V / F command from above (the hero fights on its own)   F back into it", s.net() ? "Q leave the game (the other player wins)" : "R restart   P pause   = / - speed"};
+					else if (s.inspecting) L = {"Mouse / A / D turn around the unit   W / S / wheel distance", "Space stop the circling   Up / Down eye height   R reset"};
+					else if (s.live()) L = {"LMB select under the crosshair (Shift adds)   RMB order (move, attack, gather, rally)", "E possess / release the selected unit (WASD drives it)   TAB next unit   F free camera", "T worker   Y combat unit   B supply at the crosshair   X stop", s.net() ? "F back to your hero   V from above" : "P pause   = / - speed   R restart   V top-down"};
+					else L = {"WASD fly (Shift faster)   TAB follow the next unit   F free camera", s.watch ? "1 / 2 a player's eyes   0 all of it" : "R restart", "P pause   = / - speed   V top-down"};
+					L.push_back(std::string(s.models ? "M 3D models   " : "") + (assets.eyelevel_count() ? "L eye-level sprites   " : "") + "H this help   ESC release the mouse   F12 screenshot   Q quit");
+					int bw = dst.w * 3 / 4, bh = (int)L.size() * sl + lh + pad * 2, bx = dst.x + (dst.w - bw) / 2, by = dst.y + dst.h / 4;
+					SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND); SDL_SetRenderDrawColor(ren, 10, 10, 20, 200); SDL_Rect bg{bx, by, bw, bh}; SDL_RenderFillRect(ren, &bg);
+					hud.text(bx + pad, by + pad, "Controls (H to close)", yellow);
+					for (size_t i = 0; i < L.size(); ++i) hud.text(bx + pad, by + pad + lh + (int)i * sl, L[i], white, true);
+				}
 				if (cmd.msg_t > 0) hud.text(dst.x + dst.w / 2 - 150, dst.y + dst.h - pad - lh * 4 - sl, cmd.msg, cyan);
 				hud.text(dst.x + dst.w - pad, dst.y + pad, s.net() ? std::string(bwgame::format("%.0f fps  latency %d", fps, s.game->latency())) + (s.game->rtt_ms() > 0 ? bwgame::format("  ping %.0f ms", s.game->rtt_ms()).c_str() : "") : std::string(bwgame::format("%.0f fps  x%.3g%s%s", fps, speed, paused ? "  PAUSED" : "", s.done() ? "  END" : "")), grey, true, true);
 				if (topdown) hud.text(dst.x + dst.w - pad, dst.y + dst.h - pad - sl, std::string(s.live() ? "LMB select (drag: box)  RMB order  T worker  Y combat  B supply at the mouse  X stop  E into the unit" : s.watch ? "LMB follow a unit  1 / 2 a player's eyes  0 all  P pause  =/- speed" : "LMB follow a unit  TAB next  F free  P pause  =/- speed  R restart")
 					+ "  WASD/edge scroll  wheel zoom  V first person" + (s.fps ? "  F your hero" : ""), grey, true, true);
-				else hud.text(dst.x + dst.w - pad, dst.y + dst.h - pad - sl, (std::string(s.net() ? (commander ? "LMB select  RMB order  E possess  T worker  Y combat  B supply  X stop  F back to your hero" : "WASD move  Mouse aim  LMB (hold) fire  RMB move here  F command your base") : s.fps ? "WASD move  Mouse aim  LMB (hold) fire  RMB move here  R restart  P pause  V from above" : s.inspecting ? "Mouse/A/D turn around  W/S/wheel distance  Space circling  Up/Down eye  R reset" : s.live() ? "LMB select  RMB order  E possess  T worker  Y combat  B supply  X stop  F free  P pause" : s.watch ? "1 / 2 a player's eyes  0 all  TAB follow  F free  P pause  =/- speed  R restart" : "TAB follow  F free  P pause  =/- speed  R restart") + (s.models ? "  M models" : "") + (assets.eyelevel_count() ? "  L eye-level" : "") + (s.fps ? "" : "  V top-down")), grey, true, true);
+				else hud.text(dst.x + dst.w - pad, dst.y + dst.h - pad - sl, (std::string(s.net() ? (commander ? "LMB select  RMB order  E possess  T worker  Y combat  B supply  X stop  F back to your hero" : "WASD move  Mouse aim  LMB (hold) fire  RMB move here  F command your base") : s.fps ? "WASD move  Mouse aim  LMB (hold) fire  RMB move here  R restart  P pause  V from above" : s.inspecting ? "Mouse/A/D turn around  W/S/wheel distance  Space circling  Up/Down eye  R reset" : s.live() ? "LMB select  RMB order  E possess  T worker  Y combat  B supply  X stop  F free  P pause" : s.watch ? "1 / 2 a player's eyes  0 all  TAB follow  F free  P pause  =/- speed  R restart" : "TAB follow  F free  P pause  =/- speed  R restart") + (s.models ? "  M models" : "") + (assets.eyelevel_count() ? "  L eye-level" : "") + (s.fps ? "" : "  V top-down") + "  H help"), grey, true, true);
 			}
 			SDL_RenderPresent(ren);
 			if (a.no_vsync) { // soft cap around 240 fps so the uncapped path does not burn the CPU

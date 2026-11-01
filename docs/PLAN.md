@@ -110,14 +110,16 @@ Status: `todo`, `doing`, `done`.
   both sides and the budget holds.
 
 ### Phase 2 — base FPS (`fp-feel-*`)
-- **M7** `todo` Free movement default; hero collision with units and building footprints (slide); `--speed` scales
-  the free top speed; tests for being blocked by a unit and a building. Locked decision 5 is not built yet: `--fps`
-  still defaults to order-driven movement, and `--fps-order-move` does not exist (finding F1 of `baseline-specs`;
-  roadmap change 1).
-- **M8** `todo` Combat feedback: enemy projectiles/impacts (M4), hero tracers and impact puffs, hit marker,
-  directional damage indicator, low-HP effect.
-- **M9** `todo` HUD: minimap (terrain, unit dots, view cone), compass, help overlay, `--fov`, `--sens`.
-- **M10** `todo` Game loop: difficulty curve, score/time/best wave, clean restart, enemy attack/death sounds.
+- **M7** `done` (`fp-feel`, 2026-11-01) Free movement is the `--fps` default (`--fps-order-move` for the order mode,
+  `--fps-move-shoot` an alias); `--speed` scales the free top speed (192 px/s at 90); the hero collides with buildings and other
+  players' ground units, sliding along them, its own units not blocking it, and can always walk out of a box it is in. Known: the
+  camera's prediction can now differ from the simulation for a frame where a unit moves into the hero's way; `fp_nettest` counts
+  each such frame and fails on any other (0 others in three runs, 1-7 such frames of ~1000 per hero). `kProtocol` 6.
+- **M8** `done` (`fp-feel`) Combat feedback: tracers, impact puffs, hit marker (red on a kill), directional damage indicator,
+  low-HP edges, all from observed state. Enemy projectiles drawn in the world stay with M4.
+- **M9** `done` (`fp-feel`) HUD: first-person minimap with the view cone, compass, help overlay (H, every mode), `--fov`, `--sens`.
+- **M10** `dropped` (2026-11-01) The wave mode's game loop: spec-ops missions replace the wave mode as the single-player game; the
+  wave mode stays as it is.
 
 ### Roadmap (2026-11-01; replaces the Phase 3 "commander mode" sketch)
 StarCraft in first person, two modes on one engine. Multiplayer: you play the hero and command from a first-person
@@ -129,7 +131,7 @@ change.
 | # | Change | Delivers | Status |
 |---|--------|----------|--------|
 | 0 | `baseline-specs` | specs for what is built; this roadmap; `openspec/config.yaml` constraints | `done` |
-| 1 | `fp-feel` | M7-M9: free movement default, collision with units and buildings, combat feedback, HUD | `todo` |
+| 1 | `fp-feel` | M7-M9: free movement default, collision with units and buildings, combat feedback, HUD | `done` |
 | 2 | `trigger-engine-core` | the spec-ops subset of trigger conditions and actions; parity harness against 1.16.1 | `todo` |
 | 3 | `spec-ops-support` | `fp:` directives, support calls (charges), hero kit, command wheel (support branch only) | `todo` |
 | 4 | `enemy-behavior` | guard, patrol, alert; the first StarEdit mission: spec-ops playable end to end | `todo` |
@@ -140,8 +142,7 @@ change.
 | 9 | `campaign-ai`, `campaign-mode` | `aiscript.bin` interpreter; the original campaigns in first person | `todo` |
 
 Phase 1 leftovers (M3.6, M4, M5, M6) stay their own changes, taken when something needs them (M8's hit feedback likely
-needs M4's projectiles). Whether M10 (the wave mode's game loop) is still wanted next to spec-ops missions is decided
-in `fp-feel`'s proposal.
+needs M4's projectiles). M10 (the wave mode's game loop) was dropped in `fp-feel`.
 
 ### Phase 4 — multiplayer (`fp-multiplayer`)
 Asked for 2026-10-25: keep the game at the FPS level plus the RTS commands and production that exist; no full StarCraft

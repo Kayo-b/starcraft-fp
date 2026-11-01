@@ -4,8 +4,8 @@
 #   ./run.sh                          watch the bundled demo replay, from frame 6000
 #   ./run.sh --replay my.rep          watch another replay
 #   ./run.sh --map "path/to.scx"      load a map with neutral units only (use --game for a live game)
-#   ./run.sh --fps                    FPS wave mode on GAME_MAP, order-driven movement (gun art/sounds from WEAPONS_DIR if it exists)
-#   ./run.sh --fps --fps-move-shoot   FPS wave mode with free FPS-style movement (walk and shoot at once; experimental)
+#   ./run.sh --fps                    FPS wave mode on GAME_MAP, free movement: walk and shoot at once (gun art/sounds from WEAPONS_DIR)
+#   ./run.sh --fps --fps-order-move   FPS wave mode with StarCraft move orders instead (the hero stands still to shoot)
 #   ./run.sh --inspect                one Marine standing on GAME_MAP, the camera circling it (--inspect-unit ID: another unit)
 #   ./run.sh --game MAP               live RTS-style sandbox on a map (add --fps for the wave mode there)
 #   ./run.sh --game "(2)The Small Divide"   a map name alone is looked up in MAPS_DIR (.scm/.scx optional)

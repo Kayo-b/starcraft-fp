@@ -92,8 +92,8 @@ struct Peer {
 	bool direct = false;              // free movement (session 4)
 	std::string rec;                  // record the game into this file
 	// session 4: OpenBW walks the hero to the other one (trigger free), free movement once they are close
-	bool free = false; int direct_since = 0, compared = 0, mispredicted = 0; double walked = 0; std::pair<double, double> last_at{-1, -1};
-	struct Prediction { double x, y; int id; };
+	bool free = false; int direct_since = 0, compared = 0, mispredicted = 0, unexplained = 0; double walked = 0; std::pair<double, double> last_at{-1, -1};
+	struct Prediction { double x, y; int id; bool unit_block = false; }; // unit_block: a unit stopped the hero in the prediction
 	std::map<int, Prediction> pred[2]; // the camera's view of the hero for a frame, made one and two frames before it
 };
 
@@ -317,7 +317,9 @@ int main(int argc, char** argv) {
 			Game& g = p.g; Fps& f = *p.f; int fr = g.frame(); unit_t* me = f.player(); unit_t* foe = f.opponent();
 			int id = me ? (int)g.fn().get_unit_id(me).raw_value : 0; bool live = me && !g.fn().unit_dying(me);
 			for (auto& pr : p.pred) { auto it = pr.find(fr); if (it == pr.end()) continue; // the predictions for this frame
-				if (live && it->second.id == id) { ++p.compared; auto at = f.mover_position(g.owner()); if (at.first != it->second.x || at.second != it->second.y) ++p.mispredicted; }
+				if (live && it->second.id == id) { ++p.compared; auto at = f.mover_position(g.owner());
+					if (at.first != it->second.x || at.second != it->second.y) { ++p.mispredicted; // allowed only where a unit stopped the hero in the prediction or in the simulation since it was made
+						if (!it->second.unit_block && fr - f.unit_block_frame(g.owner()) > g.latency() + 1) ++p.unexplained; } }
 				pr.erase(it); }
 			if (live && !p.free) { auto at = f.mover_position(g.owner()); if (p.last_at.first >= 0) p.walked += std::hypot(at.first - p.last_at.first, at.second - p.last_at.second); p.last_at = at; }
 			else p.last_at = {-1, -1};
@@ -332,8 +334,8 @@ int main(int argc, char** argv) {
 				}
 			} else f.drive(0, 0);
 			double x, y; // what the camera would show now, for the next frame and the one after
-			if (f.view_position(0, x, y)) p.pred[0][fr + g.latency() - 1] = {x, y, id};
-			if (f.view_position(1, x, y)) p.pred[1][fr + g.latency()] = {x, y, id};
+			if (f.view_position(0, x, y)) p.pred[0][fr + g.latency() - 1] = {x, y, id, f.view_blocked_by_unit()};
+			if (f.view_position(1, x, y)) p.pred[1][fr + g.latency()] = {x, y, id, f.view_blocked_by_unit()};
 		};
 		session(h, j, data, map, port + 3, kFrames, script);
 		check(h.error.empty() && j.error.empty(), "both games ran (" + h.error + j.error + ")");
@@ -341,7 +343,8 @@ int main(int argc, char** argv) {
 		int d = first_difference(h, j);
 		check((int)h.hashes.size() == kFrames && (int)j.hashes.size() == kFrames && d < 0, "the two games hold the same state on all " + std::to_string(std::min(h.hashes.size(), j.hashes.size())) + " frames, the heroes' free movement included" + (d >= 0 ? " (first difference after step " + std::to_string(d) + ")" : ""));
 		check(h.walked > 150 && j.walked > 150, bwgame::format("both heroes walked in free movement (%.0f px, %.0f px)", h.walked, j.walked).c_str());
-		check(h.compared > 200 && j.compared > 200 && h.mispredicted == 0 && j.mispredicted == 0, bwgame::format("the camera's view, ahead of the simulation by the latency, is exactly where the hero ends up (%d and %d frames compared, %d and %d off)", h.compared, j.compared, h.mispredicted, j.mispredicted).c_str());
+		check(h.compared > 200 && j.compared > 200 && h.unexplained == 0 && j.unexplained == 0 && h.mispredicted * 50 <= h.compared && j.mispredicted * 50 <= j.compared,
+		      bwgame::format("the camera's view, ahead of the simulation by the latency, is where the hero ends up (%d and %d frames compared; %d and %d off, each where a unit stopped the hero; %d and %d otherwise)", h.compared, j.compared, h.mispredicted, j.mispredicted, h.unexplained, j.unexplained).c_str());
 		Fps& fh = *h.f; Fps& fj = *j.f;
 		check(fh.shots > 0 && fj.shots > 0, "both heroes shot while walking (" + std::to_string(fh.shots) + " and " + std::to_string(fj.shots) + " shots)");
 		check(fh.kills + fh.deaths > 0 && fh.kills == fj.deaths && fh.deaths == fj.kills, "the heroes fought and both games count the same deaths (" + std::to_string(fh.deaths) + ":" + std::to_string(fh.kills) + " / " + std::to_string(fj.kills) + ":" + std::to_string(fj.deaths) + ")");

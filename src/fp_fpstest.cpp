@@ -179,7 +179,9 @@ int main(int argc, char** argv) {
 		  Assets assets(argv[1]); Renderer r(g3.st(), g3.fn(), assets, 64, 40);
 		  auto drawn = [&](const unit_t* u) { for (auto& v : r.units()) if (v.ptr == u) return std::make_pair(v.x, v.y); return std::make_pair(-1.0, -1.0); };
 		  const double PI = 3.14159265358979323846; xy s = h->sprite->position; int best = 0; double bx = 1, by = 0; // the longest clear walk from the start
-		  auto clear = [&](double x, double y) { return x >= 16 && y >= 16 && x < (int)g3.st().game->map_width - 16 && y < (int)g3.st().game->map_height - 16 && g3.fn().is_walkable(xy{(int)x, (int)y}); };
+		  auto clear = [&](double x, double y) { if (!(x >= 16 && y >= 16 && x < (int)g3.st().game->map_width - 16 && y < (int)g3.st().game->map_height - 16 && g3.fn().is_walkable(xy{(int)x, (int)y}))) return false;
+			for (unit_t* n : g3.fn().find_units(rect{xy{(int)x - 16, (int)y - 16}, xy{(int)x + 16, (int)y + 16}})) if (n != h) return false; // mineral fields and the like block the hero
+			return true; };
 		  for (int d = 0; d < 8; ++d) { double ix = std::cos(d * PI / 4), iy = std::sin(d * PI / 4); int n = 0;
 			while (n < 400 && clear(s.x + ix * n, s.y + iy * n)) n += 4;
 			if (n > best) { best = n; bx = ix; by = iy; } }
@@ -201,6 +203,58 @@ int main(int argc, char** argv) {
 			f.drive(-std::sin(PI / 128), -std::cos(PI / 128)); for (int i = 0; i < 8; ++i) { g3.step(); f.tick(); }
 			check(at.y - h->sprite->position.y > 30 && f.speed() > 150, bwgame::format("direct mode: walking in direction 255 (just west of north) moves the hero (%d px north, %.0f px/s)", at.y - h->sprite->position.y, f.speed()).c_str()); }
 		  else check(false, "direct mode: found clear ground north of a spot near the start for the direction-255 walk"); }
+		// Free movement against units (fp-feel): --speed scales the top speed; buildings and other players' ground units block
+		// the hero (it slides along them), its own units do not, and a hero overlapping a unit can walk out of it.
+		{ auto fresh = [&](int speed, Game& g, std::unique_ptr<Fps>& f) { g.open(argv[1], argv[2], race_t::terran, race_t::zerg, 1, true); f = std::make_unique<Fps>(g, 7, 200, 200, speed, true); f->start(); };
+		  // an open strip east of a spot near the start: 260 px long, 128 px tall, walkable, nothing standing in it
+		  auto open_strip = [&](Game& g, const unit_t* h, xy& at) {
+			xy s = h->sprite->position;
+			for (int r = 0; r <= 640; r += 16) for (int dy = -r; dy <= r; dy += 16) for (int dx = -r; dx <= r; dx += 16) {
+				if (std::max(std::abs(dx), std::abs(dy)) != r) continue; xy p{s.x + dx, s.y + dy}; bool ok = p.x >= 32 && p.y >= 40 && p.x + 300 < (int)g.st().game->map_width && p.y + 40 < (int)g.st().game->map_height;
+				for (int x = -16; x <= 260 && ok; x += 4) for (int y = -64; y <= 64 && ok; y += 4) ok = g.fn().is_walkable(xy{p.x + x, p.y + y});
+				if (ok) for (unit_t* n : g.fn().find_units(rect{xy{p.x - 16, p.y - 64}, xy{p.x + 260, p.y + 64}})) if (n != h) { ok = false; break; }
+				if (ok) { at = p; return true; } }
+			return false; };
+		  auto walk = [&](Game& g, Fps& f, double ix, double iy, int frames) { for (int i = 0; i < frames; ++i) { f.drive(ix, iy); g.step(); f.tick(); } };
+		  auto right_of = [&](Game& g, const unit_t* u) { return g.fn().unit_sprite_bounding_box(u).to.x; };
+		  auto left_of = [&](Game& g, const unit_t* u) { return g.fn().unit_sprite_bounding_box(u).from.x; };
+		  auto overlap = [](const rect& a, const rect& b) { int w = std::min(a.to.x, b.to.x) - std::max(a.from.x, b.from.x), hh = std::min(a.to.y, b.to.y) - std::max(a.from.y, b.from.y); return w > 0 && hh > 0 ? w * hh : 0; };
+		  { Game g; std::unique_ptr<Fps> f; fresh(180, g, f); unit_t* h = f->player(); xy at;
+			if (h && open_strip(g, h, at)) { f->place(at.x, at.y); g.step(); f->tick(); double top = 0; for (int i = 0; i < 14; ++i) { walk(g, *f, 1, 0, 1); top = std::max(top, f->speed()); }
+				check(top > 300 && top < 400, bwgame::format("free movement: --speed 180 doubles the top speed (%.0f px/s; 192 at 90)", top).c_str()); }
+			else check(false, "free movement: an open strip to walk for the speed check"); }
+		  struct Case { const char* what; UnitTypes type; bool own; };
+		  for (const Case& c : {Case{"a Supply Depot", UnitTypes::Terran_Supply_Depot, false}, Case{"an idle enemy Marine", UnitTypes::Terran_Marine, false}}) {
+			Game g; std::unique_ptr<Fps> f; fresh(90, g, f); unit_t* h = f->player(); xy at;
+			if (!h || !open_strip(g, h, at)) { check(false, std::string("collision: an open strip to walk into ") + c.what); continue; }
+			f->place(at.x, at.y); g.step(); f->tick();
+			unit_t* b = g.spawn(c.type, xy{at.x + 140, at.y}, c.type == UnitTypes::Terran_Marine ? g.enemy() : 11);
+			if (!b) { check(false, std::string("collision: placed ") + c.what); continue; }
+			if (c.type == UnitTypes::Terran_Marine) { g.fn().issue_order(b, false, g.fn().get_order_type(Orders::HoldPosition), {}); }
+			int overlaps = 0; for (int i = 0; i < 90; ++i) { walk(g, *f, 1, 0, 1); if (overlap(g.fn().unit_sprite_bounding_box(h), g.fn().unit_sprite_bounding_box(b)) > 0) ++overlaps; }
+			int gap = left_of(g, b) - right_of(g, h);
+			check(overlaps == 0 && gap >= 0 && gap <= 6, bwgame::format("collision: walking into %s the hero stops at its edge (%d px short, %d frames overlapping)", c.what, gap, overlaps).c_str()); }
+		  { Game g; std::unique_ptr<Fps> f; fresh(90, g, f); unit_t* h = f->player(); xy at;
+			unit_t* b = h && open_strip(g, h, at) ? g.spawn(UnitTypes::Terran_Supply_Depot, xy{at.x + 120, at.y}, 11) : nullptr;
+			if (b) { rect bb0 = g.fn().unit_sprite_bounding_box(b); int hx = bb0.from.x - 30 - h->unit_type->dimensions.to.x - 1; // 30 px west of its side, 30 px above its top
+				f->place(hx, bb0.from.y - 30 + h->unit_type->dimensions.to.y + 4); g.step(); f->tick(); int ylo = 1 << 30, yhi = -1, overlaps = 0; // y travelled while against its west side
+				for (int i = 0; b && i < 60; ++i) { walk(g, *f, 1, 1, 1); rect hb = g.fn().unit_sprite_bounding_box(h), bb = g.fn().unit_sprite_bounding_box(b); int gap = bb.from.x - hb.to.x;
+					if (overlap(hb, bb) > 0) ++overlaps;
+					if (gap >= 0 && gap <= 6 && hb.to.y > bb.from.y && hb.from.y < bb.to.y) { ylo = std::min(ylo, (int)h->sprite->position.y); yhi = std::max(yhi, (int)h->sprite->position.y); } }
+				check(b && yhi - ylo > 20 && overlaps == 0, bwgame::format("collision: walking diagonally into a building's side the hero slides along it (%d px along its side, %d frames overlapping)", yhi - ylo, overlaps).c_str()); }
+			else check(false, "collision: an open strip for the slide"); }
+		  { Game g; std::unique_ptr<Fps> f; fresh(90, g, f); unit_t* h = f->player(); xy at;
+			if (h && open_strip(g, h, at)) { f->place(at.x, at.y); g.step(); f->tick();
+				unit_t* scv = g.spawn(UnitTypes::Terran_SCV, xy{at.x + 80, at.y}, g.owner()); if (scv) g.fn().issue_order(scv, false, g.fn().get_order_type(Orders::HoldPosition), {});
+				walk(g, *f, 1, 0, 50);
+				check(scv && left_of(g, h) > right_of(g, scv), bwgame::format("collision: the hero walks through its own SCV (hero at x %d, SCV at %d)", h->sprite->position.x, scv ? scv->sprite->position.x : -1).c_str()); }
+			else check(false, "collision: an open strip for the own-unit walk"); }
+		  { Game g; std::unique_ptr<Fps> f; fresh(90, g, f); unit_t* h = f->player(); xy at;
+			if (h && open_strip(g, h, at)) { f->place(at.x + 120, at.y); g.step(); f->tick();
+				unit_t* z = g.spawn(UnitTypes::Terran_Marine, h->sprite->position, g.enemy()); if (z) { g.fn().move_unit(z, h->sprite->position); g.fn().issue_order(z, false, g.fn().get_order_type(Orders::HoldPosition), {}); }
+				int x0 = h->sprite->position.x; walk(g, *f, -1, 0, 40);
+				check(z && x0 - h->sprite->position.x > 30, bwgame::format("collision: a hero standing in an enemy's box walks out of it (%d px)", x0 - h->sprite->position.x).c_str()); }
+			else check(false, "collision: an open strip for walking out"); } }
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "FPSTEST FAILED" : "FPSTEST PASSED") << "\n";
 	return failures ? 1 : 0;
