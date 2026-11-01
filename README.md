@@ -95,6 +95,18 @@ shots, not to the map's other units of its type. The fog of war is on.
   `Maps/fp-parity/`. `fp_trigtest` plays them headless (all
   Victory); playing them in the real game is by hand, see [`docs/PARITY.md`](docs/PARITY.md). They hold Blizzard terrain: local only.
 
+### Production director (`--director`, `--produce LIST`; Terran)
+You say what you want and how many; the director builds whatever that needs (`src/fp_director.h`, the Terran tech table in
+`src/fp_techtree.h`, checked against OpenBW's own rules by `fp_dirtest`). `--produce "siege_tank:4,marine:12:maintain,stim_packs"`
+fills its list (names as in `fp_techtree.h`: units, buildings, research, upgrades with the level as the count). A batch entry leaves the
+list once that many have started; a maintain entry replaces losses. List order is funding priority: an entry that could produce but lacks
+the money holds back the ones below it. The director builds the tech path (producer, required buildings, the add-on on its building, a
+Refinery when something costs gas), places buildings near the main base with a tile of room around them and away from the mineral line,
+adds production buildings (up to three of a kind) when money piles up, trains SCVs (2.5 per mineral field, at most 60, plus 3 per Refinery),
+staffs Refineries, keeps supply ahead, and expands on order (the HUD prompts it once the main base's minerals are 75% gone). It acts only
+through your own commands, so it works in a multiplayer game too, and puts your selection back after acting. The panel at the top right
+lists the entries and what each is doing. In the sandbox: `./run.sh --game "(2)Bottleneck" --produce siege_tank:2,siege_mode`.
+
 ### Multiplayer 1v1 (`--game MAP --host [PORT]` / `--game MAP --join HOST[:PORT]`)
 Two players over TCP, each on their own computer (or two windows on one). StarCraft melee start: each player gets a town hall,
 4 workers and 50 minerals, plus their race's FPS hero next to it (Raynor's Marine, Fenix's Dragoon, the Hunter-Killer). Both
@@ -228,7 +240,8 @@ round trip and both games, paced as the window paces them, keeping up with the c
 the latency table and the waiting indicator's timing; every game recorded and played back, the full game, the one a player leaves and
 free movement, plus a single-player FPS game, each frame's state as recorded; built with AddressSanitizer), `fp_trigtest` (mission scenarios
 built over the map load raw and as .scm, mission setup, the hero, per-hero tuning, unsupported triggers, all parity maps Victory, determinism),
-`fp_assettest` (PNG/OGG decode vs independent values, mixer).
+`fp_dirtest` (the tech table against OpenBW, the economy, a tech path from a bare base, placement, list order, maintain, expansion, the
+selection put back), `fp_assettest` (PNG/OGG decode vs independent values, mixer).
 Window tests (they open a window briefly): `fp_play ... --selftest-input` for replay, `--game MAP` and `--game MAP --fps --weapons MOD_DIR`
 (use `SDL_AUDIODRIVER=dummy` to stay silent); `--autotest` checks collision against OpenBW `is_walkable`. Multiplayer: start
 `--game MAP --host PORT --selftest-input` and `--game MAP --join 127.0.0.1:PORT --selftest-input` together; both must pass

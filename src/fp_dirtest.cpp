@@ -1,0 +1,120 @@
+// Headless tests of the production director (fp_director.h) and the Terran tech table (fp_techtree.h): the table agrees
+// with OpenBW's own rules, and from the melee start the director runs the economy, builds tech paths, keeps its list's
+// order and modes, places buildings with room around them, expands, and puts the player's selection back.
+//
+//   fp_dirtest DATA_DIR MAP.scm
+#include "fp_director.h"
+#include <iostream>
+#include <memory>
+
+using namespace fp;
+
+static int failures = 0;
+static void check(bool ok, const std::string& what) { std::cout << (ok ? "  ok   " : "  FAIL ") << what << "\n"; if (!ok) ++failures; }
+static std::string data_dir, map_path;
+
+// A melee game: the player's Command Center and four SCVs (and the other player's base, idle: there is no AI).
+static std::unique_ptr<Game> melee() { auto g = std::make_unique<Game>(); g->open(data_dir, map_path, race_t::terran, race_t::terran, 1, false); return g; }
+static void run(Game& g, Director& d, int frames, const std::function<bool()>& until = nullptr) { for (int i = 0; i < frames; ++i) { g.step(); d.tick(); if (until && until()) break; } }
+static int have(Game& g, UnitTypes t, bool done = true) { int n = 0; for (unit_t& u : g.st().player_units[g.owner()]) if (u.unit_type->id == t && !g.fn().unit_dying(&u) && (!done || g.fn().u_completed(&u))) ++n; return n; }
+
+// Every Terran building (and add-on on its building) for the player, completed, on open ground; `without` left out.
+static void build_all(Game& g, UnitTypes without, std::map<UnitTypes, unit_t*>& at) {
+	using U = UnitTypes; state_functions& fn = g.fn(); const int me = g.owner();
+	struct P { U parent, addon; }; std::vector<U> plain = {U::Terran_Barracks, U::Terran_Engineering_Bay, U::Terran_Academy, U::Terran_Armory, U::Terran_Bunker, U::Terran_Missile_Turret, U::Terran_Supply_Depot};
+	std::vector<P> with = {{U::Terran_Factory, U::Terran_Machine_Shop}, {U::Terran_Starport, U::Terran_Control_Tower}, {U::Terran_Science_Facility, U::Terran_Covert_Ops}, {U::Terran_Science_Facility, U::Terran_Physics_Lab}, {U::Terran_Command_Center, U::Terran_Comsat_Station}};
+	int gx = 0, gy = 0; auto next_spot = [&](int w) { // a free spot on a coarse grid over the map
+		for (;;) { int x = 160 + gx * 224, y = 160 + gy * 192; if (++gx * 224 + 320 > (int)g.st().game->map_width) { gx = 0; ++gy; } if (y > (int)g.st().game->map_height - 160) return xy{-1, -1};
+			(void)w; return xy{x, y}; } };
+	auto place = [&](U t, xy p) -> unit_t* { const unit_type_t* ut = fn.get_unit_type(t); xy c{(p.x / 32) * 32 + ut->placement_size.x / 2, (p.y / 32) * 32 + ut->placement_size.y / 2}; return g.spawn(t, c, me); };
+	for (U t : plain) { if (t == without) continue; for (int k = 0; k < 400; ++k) { xy p = next_spot(3); if (p.x < 0) break; if (unit_t* u = place(t, p)) { at[t] = u; break; } } }
+	for (P pa : with) {
+		if (pa.parent == without) continue;
+		for (int k = 0; k < 400; ++k) { xy p = next_spot(6); if (p.x < 0) break;
+			const unit_type_t* pt = fn.get_unit_type(pa.parent); const unit_type_t* at2 = fn.get_unit_type(pa.addon);
+			xy pc{(p.x / 32) * 32 + pt->placement_size.x / 2, (p.y / 32) * 32 + pt->placement_size.y / 2};
+			xy ac{pc.x - pt->placement_size.x / 2 + at2->addon_position.x / 32 * 32 + at2->placement_size.x / 2, pc.y - pt->placement_size.y / 2 + at2->addon_position.y / 32 * 32 + at2->placement_size.y / 2};
+			unit_t* a = pa.addon == without ? nullptr : g.spawn(pa.addon, ac, 11); // a free add-on is neutral until a building connects it if (pa.addon != without && !a) continue;
+			unit_t* u = g.spawn(pa.parent, pc, me); if (!u) { if (a) fn.kill_unit(a); continue; }
+			fn.find_and_connect_addon(u); at[pa.parent] = u; if (a) at[pa.addon] = a; break; } }
+	for (P pa : with) { if (pa.parent == without || at.count((U)((int)pa.parent + 1000))) continue; // a bare one of each, for its add-ons
+		for (int k = 0; k < 400; ++k) { xy p = next_spot(6); if (p.x < 0) break; if (unit_t* u = place(pa.parent, p)) { at[(U)((int)pa.parent + 1000)] = u; break; } } }
+}
+
+int main(int argc, char** argv) {
+	std::cout << std::unitbuf;
+	if (argc < 3) { std::cerr << "usage: fp_dirtest DATA_DIR MAP.scm\n"; return 2; }
+	data_dir = argv[1]; map_path = argv[2];
+	try {
+		using U = UnitTypes;
+		// 1. The tech table against OpenBW: all possible with everything; without each building, what needs it is not.
+		auto possible = [&](Game& g, std::map<U, unit_t*>& at, const tech::Item& it, int level) -> int { // 1 yes, 0 no, -1 no producer here
+			state_functions& fn = g.fn(); unit_t* p = nullptr;
+			if (it.at == U::Terran_SCV) { for (unit_t& u : g.st().player_units[g.owner()]) if (u.unit_type->id == U::Terran_SCV) { p = &u; break; } }
+			else if (tech::is_addon((U)it.id) && it.kind == tech::Kind::unit) { auto k = (U)((int)it.at + 1000); if (at.count(k)) p = at[k]; } // an add-on: on a building without one
+			else if (at.count(it.at)) p = at[it.at];
+			if (!p) return -1;
+			if (it.kind == tech::Kind::unit) return fn.unit_can_build(p, fn.get_unit_type((U)it.id)) ? 1 : 0;
+			if (it.kind == tech::Kind::research) return fn.unit_can_research(p, fn.get_tech_type((TechTypes)it.id)) ? 1 : 0;
+			g.st().upgrade_levels[g.owner()][(UpgradeTypes)it.id] = level; int r = fn.unit_can_upgrade(p, fn.get_upgrade_type((UpgradeTypes)it.id)) ? 1 : 0; g.st().upgrade_levels[g.owner()][(UpgradeTypes)it.id] = 0; return r;
+		};
+		{ auto g = melee(); std::map<U, unit_t*> at; build_all(*g, U::None, at); int bad = 0; std::string which;
+		  for (auto& it : tech::terran()) { int r = possible(*g, at, it, 0); if (r != 1) { ++bad; which += std::string(" ") + it.name; } if (!it.needs_l2.empty() && possible(*g, at, it, 1) != 1) { ++bad; which += std::string(" ") + it.name + "(2)"; } }
+		  check(bad == 0, bwgame::format("with every building, all %d entries of the tech table are possible by OpenBW's rules%s", (int)tech::terran().size(), which.empty() ? "" : (":" + which).c_str()).c_str()); }
+		{ std::set<U> reqs; for (auto& it : tech::terran()) { for (U n : it.needs) reqs.insert(n); for (U n : it.needs_l2) reqs.insert(n); if (it.addon != U::None) reqs.insert(it.addon); }
+		  int bad = 0; std::string which;
+		  for (U x : reqs) { if (x == U::Terran_Command_Center) continue; auto g = melee(); std::map<U, unit_t*> at; build_all(*g, x, at);
+			for (auto& it : tech::terran()) { bool needs = it.addon == x || std::find(it.needs.begin(), it.needs.end(), x) != it.needs.end(); int r = possible(*g, at, it, 0);
+				if (needs && r == 1) { ++bad; which += std::string(" ") + it.name; }
+				if (std::find(it.needs_l2.begin(), it.needs_l2.end(), x) != it.needs_l2.end() && possible(*g, at, it, 1) == 1) { ++bad; which += std::string(" ") + it.name + "(2)"; } } }
+		  check(bad == 0, bwgame::format("without each of its %d required buildings, every entry needing it is impossible by OpenBW's rules too%s", (int)reqs.size(), which.empty() ? "" : (":" + which).c_str()).c_str()); }
+
+		// 2. Economy from the melee start, an empty list.
+		{ auto g = melee(); Director d(*g); run(*g, d, 6 * 60 * 24);
+		  int scv = have(*g, U::Terran_SCV), depots = have(*g, U::Terran_Supply_Depot);
+		  check(scv >= 16 && d.supply_blocked_frames() < 20 * 24, bwgame::format("six minutes from the melee start: %d SCVs, %d Supply Depots, supply blocked %.1f s", scv, depots, d.supply_blocked_frames() / 24.0).c_str()); }
+
+		// 3. A tech path from a bare base: Siege Tanks and Siege Mode; buildings placed with room.
+		{ auto g = melee(); Director d(*g); d.add("siege_tank", 2); d.add("siege_mode");
+		  run(*g, d, 12 * 60 * 24, [&] { return d.entries().empty(); }); int t = g->frame(); run(*g, d, 60 * 24); // the last tank started: let it finish
+		  int tanks = have(*g, U::Terran_Siege_Tank_Tank_Mode) + have(*g, U::Terran_Siege_Tank_Siege_Mode);
+		  bool siege = g->fn().player_has_researched(g->owner(), TechTypes::Tank_Siege_Mode);
+		  check(tanks >= 2 && siege && have(*g, U::Terran_Barracks) && have(*g, U::Terran_Refinery) && have(*g, U::Terran_Factory) && have(*g, U::Terran_Machine_Shop) && d.entries().empty(),
+		        bwgame::format("Siege Tank x2 and Siege Mode from a bare base: Barracks, Refinery, Factory, Machine Shop, %d tanks, Siege Mode %s, done at %d:%02d", tanks, siege ? "researched" : "not researched", t / 24 / 60, t / 24 % 60).c_str());
+		  // placement: the director's buildings do not touch, and keep away from minerals
+		  std::vector<unit_t*> b; for (unit_t& u : g->st().player_units[g->owner()]) if (g->fn().ut_building(&u) && u.unit_type->id != U::Terran_Command_Center && u.unit_type->id != U::Terran_Refinery && !g->fn().ut_addon(&u)) b.push_back(&u);
+		  int touching = 0, near_min = 0;
+		  for (size_t i = 0; i < b.size(); ++i) { rect ri = g->fn().unit_sprite_bounding_box(b[i]);
+			for (size_t j = i + 1; j < b.size(); ++j) { rect rj = g->fn().unit_sprite_bounding_box(b[j]); if (ri.from.x < rj.to.x + 8 && rj.from.x < ri.to.x + 8 && ri.from.y < rj.to.y + 8 && rj.from.y < ri.to.y + 8) ++touching; }
+			for (unit_t& m : g->st().player_units[11]) if (g->fn().unit_is_mineral_field(&m)) { xy c = b[i]->sprite->position; int dx = std::max(0, std::max(ri.from.x - m.sprite->position.x, m.sprite->position.x - ri.to.x)), dy = std::max(0, std::max(ri.from.y - m.sprite->position.y, m.sprite->position.y - ri.to.y)); (void)c; if (dx * dx + dy * dy < 128 * 128) { ++near_min; break; } } }
+		  check(b.size() >= 4 && touching == 0 && near_min == 0, bwgame::format("%d buildings placed: %d pairs touching, %d near the mineral line", (int)b.size(), touching, near_min).c_str()); }
+
+		// 4. List order: Marines before Firebats on one Barracks.
+		{ auto g = melee(); Director d(*g); d.add("academy"); run(*g, d, 8 * 60 * 24, [&] { return have(*g, U::Terran_Academy) > 0; });
+		  d.add("marine", 3); d.add("firebat", 3); int last_marine = -1, first_firebat = -1; std::set<uint32_t> seen;
+		  for (int i = 0; i < 6 * 60 * 24 && !d.entries().empty(); ++i) { g->step(); d.tick();
+			for (unit_t& u : g->st().player_units[g->owner()]) { uint32_t id = g->fn().get_unit_id(&u).raw_value; if (seen.count(id)) continue;
+				if (u.unit_type->id == U::Terran_Marine) { seen.insert(id); last_marine = g->frame(); } else if (u.unit_type->id == U::Terran_Firebat) { seen.insert(id); if (first_firebat < 0) first_firebat = g->frame(); } } }
+		  check(last_marine > 0 && first_firebat > 0 && last_marine <= first_firebat,
+		        bwgame::format("list order: the third Marine starts (frame %d) before the first Firebat (frame %d), on %d Barracks", last_marine, first_firebat, have(*g, U::Terran_Barracks, false)).c_str()); }
+
+		// 5. Maintain: a lost Marine is replaced.
+		{ auto g = melee(); Director d(*g); d.add("marine", 3, true); run(*g, d, 8 * 60 * 24, [&] { return have(*g, U::Terran_Marine) >= 3; });
+		  bool three = have(*g, U::Terran_Marine) == 3; for (unit_t& u : g->st().player_units[g->owner()]) if (u.unit_type->id == U::Terran_Marine) { g->fn().kill_unit(&u); break; }
+		  run(*g, d, 60 * 24, [&] { return have(*g, U::Terran_Marine) >= 3; });
+		  check(three && have(*g, U::Terran_Marine) == 3 && d.entries().size() == 1, "maintain: three Marines, one killed, replaced, and the entry stays"); }
+
+		// 6. Expansion.
+		{ auto g = melee(); Director d(*g); run(*g, d, 4 * 60 * 24); d.expand(); run(*g, d, 5 * 60 * 24);
+		  unit_t* main = nullptr; double far = 0; int ccs = 0; for (unit_t& u : g->st().player_units[g->owner()]) if (u.unit_type->id == U::Terran_Command_Center) { ++ccs; if (!main) main = &u; else far = std::max(far, std::hypot(u.sprite->position.x - main->sprite->position.x, u.sprite->position.y - main->sprite->position.y)); }
+		  check(ccs == 2 && far > 600, bwgame::format("expand: a second Command Center %.0f px from the main", far).c_str()); }
+
+		// 7. The selection is put back.
+		{ auto g = melee(); Director d(*g); unit_t* scv = nullptr; for (unit_t& u : g->st().player_units[g->owner()]) if (u.unit_type->id == U::Terran_SCV) scv = &u;
+		  d.add("marine", 1); g->select(scv); bool acted = false, kept = true;
+		  for (int i = 0; i < 4 * 60 * 24; ++i) { g->step(); int before = g->st().current_minerals[g->owner()]; d.tick(); if (g->frame() % Director::kEvery == 0) { auto s = g->selection(); if (s.size() != 1 || s[0] != scv) kept = false; if (g->st().current_minerals[g->owner()] != before) acted = true; } }
+		  check(acted && kept, "the player's selection (an SCV) is put back after the director acts"); }
+	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
+	std::cout << (failures ? "DIRTEST FAILED" : "DIRTEST PASSED") << "\n";
+	return failures ? 1 : 0;
+}
