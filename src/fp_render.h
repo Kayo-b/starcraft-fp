@@ -19,7 +19,7 @@ using namespace bwgame;
 struct Camera {
 	double x = 0, y = 0;
 	double heading = 0; // degrees; 0 = +x (east), 90 = +y (south)
-	double pitch = 0;   // horizon shift in pixels of the render target (+ = look down)
+	double pitch = 0;   // horizon shift in pixels of the render target (+ = the horizon lower: look up; - = look down)
 };
 
 struct UnitView {

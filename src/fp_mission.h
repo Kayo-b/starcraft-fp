@@ -70,6 +70,8 @@ public:
 	std::string location_name(int id) const { return id >= 1 && id <= (int)loc_names_.size() ? loc_names_[id - 1] : std::string(); }
 	int location_id(const std::string& name) const { for (size_t i = 0; i < loc_names_.size(); ++i) if (loc_names_[i] == name) return (int)i + 1; return 0; }
 	std::string string(int id) const { return id >= 1 && id <= (int)strings_.size() ? strings_[id - 1] : std::string(); }
+	// A unit about to be removed by the first-person layer (support units leaving): its going is no death (as Remove Unit).
+	void forget(unit_t* u) { removed_.insert(fn().get_unit_id(u).raw_value); }
 	// Comment actions as they run (change 3's fp: directives): the player whose trigger ran it, and the text.
 	std::function<void(int, const std::string&)> on_comment;
 	// StarCraft's text with its control bytes (colours, alignment: 0x01-0x1F except line breaks) removed.

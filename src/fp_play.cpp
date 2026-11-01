@@ -53,6 +53,7 @@
 #include "fp_weapon.h"
 #include "fp_feedback.h"
 #include "fp_mission.h"
+#include "fp_support.h"
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include <algorithm>
@@ -93,6 +94,7 @@ static race_t parse_race(const std::string& s) { if (s == "terran") return race_
 struct Session {
 	std::unique_ptr<replay_player> player; std::unique_ptr<Game> game; std::unique_ptr<Fps> fps; std::unique_ptr<Renderer> r; bool replay = true;
 	std::unique_ptr<Mission> mission; // --mission: the map's triggers (fp_mission.h)
+	std::unique_ptr<Support> support; // --mission: fp: directives, support calls, the hero's kit (fp_support.h)
 	bool watch = false; std::unique_ptr<Fps> watched; // --watch: a recorded game and its FPS layer, which nobody plays
 	ModelLibrary* models = nullptr; // 3D models (kept across restarts: loaded models stay cached)
 	int model_mode = Renderer::kModelsBuildings; // kept across restarts; M cycles it
@@ -100,7 +102,7 @@ struct Session {
 	unit_t* inspected() { return inspecting && game ? game->fn().get_unit(inspect_id) : nullptr; }
 	bool eyelevel = true;                         // eye-level sprites when loaded (--eyelevel); kept across restarts, L toggles
 	void open(Assets& assets, const Args& a) {
-		r.reset(); player.reset(); fps.reset(); watched.reset(); mission.reset(); game.reset(); watch = false;
+		r.reset(); player.reset(); support.reset(); fps.reset(); watched.reset(); mission.reset(); game.reset(); watch = false;
 		// what playback needs to make the same FPS layer: on, versus, fire rate, range, speed, free movement
 		auto settings = [&](bool versus) { return std::vector<int32_t>{a.fps ? 1 : 0, versus ? 1 : 0, a.fire_rate, a.range_pct, a.speed_pct, a.direct ? 1 : 0}; };
 		if (!a.watch.empty()) {
@@ -126,6 +128,7 @@ struct Session {
 			unit_t* hero = mission_hero(*game, *mission);
 			if (!hero) error("the map gives you no unit to play (an armed ground unit, or one in a location named \"FP Hero\")");
 			fps = std::make_unique<Fps>(*game, 7, a.fire_rate, a.range_pct, a.speed_pct, a.direct); fps->start_mission(hero);
+			support = std::make_unique<Support>(*game, *fps, mission.get());
 			if (!a.direct) std::cout << "mission: --fps-order-move plays the hero untuned (its weapon is shared with the map's other units)" << std::endl;
 			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
 			r->set_viewer(game->owner()); // the fog of war: other players' units only where yours see them
@@ -154,7 +157,7 @@ struct Session {
 	bool done() { return (replay && player && player->is_done()) || (watch && game->playback_done()) || (mission && (mission->end() != Mission::End::none || !fps->alive())); }
 	// One frame. Multiplayer: false while the other player has not caught up (or after the games disagreed).
 	bool step() {
-		if (game) { if (!game->step()) return false; if (fps) fps->tick(); if (watched) watched->tick(); }
+		if (game) { if (!game->step()) return false; if (fps) fps->tick(); if (support) support->tick(); if (watched) watched->tick(); }
 		else if (replay) player->next_frame(); else static_cast<game_player&>(*player).next_frame();
 		return true;
 	}
@@ -309,7 +312,7 @@ struct SelfTest {
 static void push_key(SDL_EventType t, SDL_Scancode sc, SDL_Keycode sym, uint16_t mod = 0) { SDL_Event ev{}; ev.type = t; ev.key.keysym.scancode = sc; ev.key.keysym.sym = sym; ev.key.keysym.mod = mod; SDL_PushEvent(&ev); }
 static void push_button(Uint8 b) { SDL_Event ev{}; ev.type = SDL_MOUSEBUTTONDOWN; ev.button.button = b; SDL_PushEvent(&ev); }
 static void push_button_up(Uint8 b) { SDL_Event ev{}; ev.type = SDL_MOUSEBUTTONUP; ev.button.button = b; SDL_PushEvent(&ev); }
-static void push_motion(int xrel) { SDL_Event ev{}; ev.type = SDL_MOUSEMOTION; ev.motion.xrel = xrel; SDL_PushEvent(&ev); }
+static void push_motion(int xrel, int yrel = 0) { SDL_Event ev{}; ev.type = SDL_MOUSEMOTION; ev.motion.xrel = xrel; ev.motion.yrel = yrel; SDL_PushEvent(&ev); }
 static void push_motion_at(int x, int y) { SDL_Event ev{}; ev.type = SDL_MOUSEMOTION; ev.motion.x = x; ev.motion.y = y; SDL_PushEvent(&ev); }
 static void push_button_at(Uint8 b, int x, int y, bool down) { SDL_Event ev{}; ev.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP; ev.button.button = b; ev.button.x = x; ev.button.y = y; SDL_PushEvent(&ev); }
 static void push_wheel(int y) { SDL_Event ev{}; ev.type = SDL_MOUSEWHEEL; ev.wheel.y = y; ev.wheel.preciseY = (float)y; SDL_PushEvent(&ev); }
@@ -485,7 +488,15 @@ int main(int argc, char** argv) {
 		Pick pick; Overlay ov; bool moving = false; int last_move_order = -100;
 		double orb_dist = 56; bool orb_auto = true; const double kOrbitDegPerSec = 24; // --inspect: camera distance, circling on/off
 		bool firing = false, fire_ready = false, enemy_aimed = false; int last_shots = 0, last_hp = -1, pain_plays = 0, death_plays = 0; double flash = 0, pain_cd = 0; bool dead_seen = false;
+		bool wheel = false; double wheel_x = 0, wheel_y = 0; Pick wheel_pick; // C: the command wheel (its selection vector, the target noted when it opened)
 		bool help = false, show_objectives = true; int objectives_seen = -1; std::string compass_mark; // O: the mission's objectives panel // H: the controls overlay; the cardinal mark at the compass's centre (tests)
+		// Support calls at the crosshair (keys 1-3) and through the wheel (C), the local player's (fp_support.h).
+		auto support_key = [&](int c) { std::string why = s.support->call(c, pick.gx, pick.gy, pick.ground); cmd.say(why.empty() ? std::string(Support::title(c)) + " called" : why); };
+		auto wheel_choice = [&]() -> int { if (std::hypot(wheel_x, wheel_y) < 30) return -1; // up: scan; lower right: drop; lower left: airstrike
+			const double PI = 3.14159265358979323846, ang = std::atan2(wheel_y, wheel_x) * 180 / PI; const double at[3] = {-90, 30, 150}; int best = -1; double bd = 1e9;
+			for (int c = 0; c < 3; ++c) { double d = std::fabs(std::remainder(ang - at[c], 360.0)); if (d < bd) { bd = d; best = c; } } return best; };
+		std::function<void()> wheel_confirm = [&]() { int c = wheel_choice(); wheel = false; if (c < 0 || !s.support) return;
+			std::string why = s.support->call(c, wheel_pick.gx, wheel_pick.gy, wheel_pick.ground); cmd.say(why.empty() ? std::string(Support::title(c)) + " called" : why); };
 		Feedback fx; const unit_t* last_tgt = nullptr; // tracers, impact puffs, hit marker, damage direction, low HP (fp_feedback.h); the last target aimed at
 		// Multiplayer: commanding the base (free camera, game-mode controls) instead of playing the hero; when to say that
 		// this game waits for the other player's; the hero last followed (a respawned hero is a new unit).
@@ -741,15 +752,35 @@ int main(int argc, char** argv) {
 				st.check("the mission's hero is the Marine in \"FP Hero\" and the camera is on it", h && v.follow == h && h->unit_type->id == UnitTypes::Terran_Marine);
 				st.check("the mission's opening message is on the HUD (\"" + (M.messages().empty() ? std::string() : M.messages()[0].text) + "\")", !M.messages().empty() && M.messages()[0].text.find("Kill the two Zerglings") == 0);
 				st.check("the objectives panel shows the objectives (\"" + M.objectives() + "\")", show_objectives && M.objectives() == "Kill the two Zerglings");
-				st.check(bwgame::format("the countdown timer runs (%d s left)", M.countdown()).c_str(), M.countdown() > 100 && M.countdown() <= 120); });
+				st.check(bwgame::format("the countdown timer runs (%d s left)", M.countdown()).c_str(), M.countdown() > 100 && M.countdown() <= 120);
+				int me = G().owner(); st.check(bwgame::format("the mission's fp: directive granted support (scan %d, drop %d, airstrike %d)", s.support->charges(me, 0), s.support->charges(me, 1), s.support->charges(me, 2)).c_str(),
+					s.support->charges(me, 0) == 1 && s.support->charges(me, 1) == 1 && s.support->charges(me, 2) == 1);
+				if (h) G().fn().u_set_status_flag(h, unit_t::status_flag_invincible, true); }); // the Zerglings may not end the test early
 			K(0.7, "O", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_O, SDLK_o); });
 			K(0.8, "check O", [&] { st.check("O hides the objectives", !show_objectives); push_key(SDL_KEYDOWN, SDL_SCANCODE_O, SDLK_o); });
 			K(0.9, "check O again", [&] { st.check("O shows them again", show_objectives); });
-			K(1.0, "the Zerglings fall", [&] { for (unit_t& u : G().st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Zergling) G().fn().kill_unit(&u); });
-			K(2.6, "check victory", [&] { st.check(bwgame::format("their deaths fire the victory trigger: MISSION COMPLETE, the game stops (frame %d)", s.frame()).c_str(), s.mission->end() == Mission::End::victory && s.done()); shot("_mission"); });
-			K(2.7, "R", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_R, SDLK_r); });
-			K(3.2, "check restart", [&, zerglings] { st.check(bwgame::format("R plays the mission again (%d Zerglings, hero alive)", zerglings()).c_str(), s.mission && s.mission->end() == Mission::End::none && F_().alive() && zerglings() == 2 && !s.done()); });
-			K(3.3, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
+			K(0.95, "G", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_G, SDLK_g); });
+			K(1.05, "check stim", [&] { st.check("G: Stim Packs (researched in the demo mission)", F_().stimmed()); });
+			K(1.1, "look down", [&] { v.cam.pitch = -a.rh * 0.8; }); // negative: down
+			K(1.2, "1", [&] { st.check(bwgame::format("the crosshair is on the floor (%.0f,%.0f)", pick.gx, pick.gy).c_str(), pick.ground); push_key(SDL_KEYDOWN, SDL_SCANCODE_1, SDLK_1); });
+			K(1.35, "check scan", [&] { st.check(bwgame::format("1 calls a scan there: a Scanner Sweep of yours (%d), no scans left", G().st().unit_counts[G().owner()][UnitTypes::Spell_Scanner_Sweep]).c_str(),
+				G().st().unit_counts[G().owner()][UnitTypes::Spell_Scanner_Sweep] == 1 && s.support->charges(G().owner(), Support::kScan) == 0); });
+			K(1.4, "C down", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_C, SDLK_c); });
+			static double heading_open = 0;
+			K(1.5, "check wheel", [&] { heading_open = v.cam.heading; st.check("holding C opens the command wheel", wheel); push_motion(-60, 40); });
+			K(1.6, "C up", [&] { st.check("the mouse picks the entry it points at (down-left: airstrike), the camera holds still", wheel_choice() == Support::kAirstrike && v.cam.heading == heading_open);
+				push_key(SDL_KEYUP, SDL_SCANCODE_C, SDLK_c); });
+			K(1.75, "check airstrike", [&] { st.check(bwgame::format("releasing C calls the airstrike (%d calls in progress, %d airstrikes left)", s.support->in_progress(), s.support->charges(G().owner(), Support::kAirstrike)).c_str(),
+				!wheel && s.support->charges(G().owner(), Support::kAirstrike) == 0 && s.support->in_progress() >= 1); });
+			K(1.8, "C down again", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_C, SDLK_c); });
+			K(1.9, "toward drop", [&] { push_motion(60, 40); });
+			K(2.0, "RMB", [&] { st.check("down-right picks the supply drop", wheel && wheel_choice() == Support::kDrop); push_button(SDL_BUTTON_RIGHT); });
+			K(2.1, "check cancel", [&] { st.check("RMB closes the wheel without a call (the drop is still there)", !wheel && s.support->charges(G().owner(), Support::kDrop) == 1); push_key(SDL_KEYUP, SDL_SCANCODE_C, SDLK_c); });
+			K(2.2, "the Zerglings fall", [&] { for (unit_t& u : G().st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Zergling) G().fn().kill_unit(&u); });
+			K(3.8, "check victory", [&] { st.check(bwgame::format("their deaths fire the victory trigger: MISSION COMPLETE, the game stops (frame %d)", s.frame()).c_str(), s.mission->end() == Mission::End::victory && s.done()); shot("_mission"); });
+			K(3.9, "R", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_R, SDLK_r); });
+			K(4.4, "check restart", [&, zerglings] { st.check(bwgame::format("R plays the mission again (%d Zerglings, hero alive)", zerglings()).c_str(), s.mission && s.mission->end() == Mission::End::none && F_().alive() && zerglings() == 2 && !s.done()); });
+			K(4.5, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
 		if (fps_test) { // FPS plan: aim, hold fire, feedback (animation, sound, pain), death and restart, all through real input events
 			speed = 4.0;
@@ -888,6 +919,9 @@ int main(int argc, char** argv) {
 				if (a.selftest_input && ((e.type == SDL_MOUSEMOTION && e.motion.windowID != 0) || ((e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) && e.button.windowID != 0) || (e.type == SDL_MOUSEWHEEL && e.wheel.windowID != 0) || ((e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && e.key.windowID != 0))) continue;
 				const bool input_ok = captured || a.selftest_input;
 				if (e.type == SDL_QUIT) run = false;
+				else if (wheel && e.type == SDL_MOUSEBUTTONDOWN) { if (e.button.button == SDL_BUTTON_LEFT) wheel_confirm(); else if (e.button.button == SDL_BUTTON_RIGHT) { wheel = false; cmd.say("Cancelled"); } }
+				else if (wheel && e.type == SDL_MOUSEMOTION) { wheel_x += e.motion.xrel; wheel_y += e.motion.yrel; } // the wheel takes the mouse, the camera holds still
+				else if (wheel && e.type == SDL_KEYUP && e.key.keysym.sym == SDLK_c) { keys[e.key.keysym.scancode & (SDL_NUM_SCANCODES - 1)] = false; wheel_confirm(); }
 				else if (topdown && (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEWHEEL)) td_mouse(e);
 				else if (e.type == SDL_MOUSEMOTION && input_ok) { v.cam.heading = std::fmod(v.cam.heading + e.motion.xrel * 0.15 * a.sens + 360.0, 360.0); v.cam.pitch = std::max(-kMaxPitch * a.rh, std::min(kMaxPitch * a.rh, v.cam.pitch - e.motion.yrel * 0.8 * a.sens)); }
 				else if (e.type == SDL_MOUSEWHEEL && s.inspecting) { orb_dist = std::max(20.0, std::min(600.0, orb_dist * std::pow(0.88, e.wheel.y))); }
@@ -923,8 +957,14 @@ int main(int argc, char** argv) {
 						case SDLK_TAB: if (s.net()) set_commander(true); v.cycle_follow(*s.r, s.live() ? s.game->owner() : -1); if (s.live() && v.follow) s.game->select(const_cast<unit_t*>(v.follow)); break;
 						case SDLK_f: if (s.fps) set_commander(!commander); else { v.follow = nullptr; watch_slot = -1; } break;
 						case SDLK_0: watch_as(0); break;
-						case SDLK_1: watch_as(1); break;
-						case SDLK_2: watch_as(2); break;
+						case SDLK_1: if (s.support && !commander) support_key(Support::kScan); else watch_as(1); break;
+						case SDLK_2: if (s.support && !commander) support_key(Support::kDrop); else watch_as(2); break;
+						case SDLK_3: if (s.support && !commander) support_key(Support::kAirstrike); break;
+						case SDLK_c: if (s.support && s.fps && !commander && !topdown && s.fps->alive()) { wheel = true; wheel_x = wheel_y = 0; wheel_pick = pick; firing = false; } break;
+						case SDLK_g: if (s.fps && !commander && s.fps->mission()) { // Stim Packs
+								if (!s.fps->stim_researched()) cmd.say("Stim Packs are not researched");
+								else if (!s.fps->can_stim()) cmd.say("Stim Packs: not enough HP (it costs 10)");
+								else { s.fps->stim(); cmd.say("Stim Packs"); } } break;
 						case SDLK_r: if (s.net()) { cmd.say("No restart in a multiplayer game"); break; } s.open(assets, a); make_td(); if (s.fps && commander) { commander = false; set_topdown(false); } pick = Pick{}; v.follow = nullptr; watch_slot = -1; /* the old game's units are gone: drop pointers into it */ v.spawn(*s.r); begin_game_view(); acc = 0; moving = false; firing = false; last_shots = 0; last_hp = -1; dead_seen = false; flash = 0; fx.reset(); last_tgt = nullptr; objectives_seen = -1; show_objectives = true; break;
 						case SDLK_F12: if (topdown) save_ppm(bwgame::format("fp_shot_%03d.ppm", shots++), td_fb, td->width(), td->height()); else save_ppm(bwgame::format("fp_shot_%03d.ppm", shots++), fb, a.rw, a.rh); break;
 						case SDLK_m: if (s.models) { // cycle sprites only -> 3D buildings -> 3D buildings and units
@@ -1074,6 +1114,11 @@ int main(int argc, char** argv) {
 						if (M.objectives_frame() != objectives_seen) { objectives_seen = M.objectives_frame(); show_objectives = true; }
 						if (show_objectives && !M.objectives().empty()) { int oy = dst.y + pad + sl + 6; hud.text(dst.x + dst.w - pad, oy, "Objectives (O)", yellow, true, true);
 							size_t a0 = 0; const std::string& o = M.objectives(); for (size_t b = 0; b <= o.size(); ++b) if (b == o.size() || o[b] == '\n') { if (b > a0) { oy += sl; hud.text(dst.x + dst.w - pad, oy, o.substr(a0, b - a0), white, true, true); } a0 = b + 1; } }
+						if (s.support && s.support->any(s.game->owner())) { // the support calls: key, charges, cooldown
+							Support& S = *s.support; int me = s.game->owner(), sy = dst.y + dst.h - pad - sl * 2 - 3 * sl;
+							hud.text(dst.x + dst.w - pad, sy - sl, "Support (C: wheel)", yellow, true, true);
+							for (int c = 0; c < Support::kCalls; ++c) { int n = S.charges(me, c), left = S.seconds_left(me, c);
+								hud.text(dst.x + dst.w - pad, sy + c * sl, bwgame::format("%d  %s  x%d%s", c + 1, Support::title(c), n, left > 0 && n > 0 ? bwgame::format("  (%d s)", left).c_str() : ""), n > 0 && left == 0 ? white : grey, true, true); } }
 						if (!M.unsupported().empty() && s.frame() < 10 * 24) hud.text(dst.x + pad, dst.y + dst.h - pad - lh * 3 - 7 * lh, bwgame::format("This map uses %d trigger kind(s) not supported here; they are skipped (see the console)", (int)M.unsupported().size()), grey, true);
 						Mission::End e = M.end(); std::string big = e == Mission::End::victory ? "MISSION COMPLETE" : e == Mission::End::defeat ? "MISSION FAILED" : e == Mission::End::draw ? "DRAW" : !F.alive() ? "MISSION FAILED" : "";
 						if (!big.empty()) { hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 3, big, e == Mission::End::victory ? SDL_Color{120, 255, 120, 255} : SDL_Color{255, 90, 90, 255});
@@ -1136,11 +1181,24 @@ int main(int argc, char** argv) {
 						if (card) { const char* nm = tb == 0 ? "N" : tb == 90 ? "E" : tb == 180 ? "S" : "W"; hud.text_center(x, cy + tick * 2, nm, tb == 0 ? SDL_Color{255, 120, 100, 255} : white, true); if (std::abs(d) <= 7) compass_mark = nm; } }
 					SDL_SetRenderDrawColor(ren, 255, 220, 80, 255); SDL_RenderDrawLine(ren, ccx, cy, ccx, cy + tick * 2 + sl);
 				}
+				if (wheel && s.support) { // the command wheel: support calls around the centre, the one the mouse points at lit
+					const int cx = dst.x + dst.w / 2, cy = dst.y + dst.h / 2, R = dst.h / 6, bwd = dst.w / 7, bh = lh + sl + 8; const double PI = 3.14159265358979323846, at[3] = {-90, 30, 150};
+					int sel = wheel_choice(), me = s.game->owner();
+					SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+					for (int c = 0; c < Support::kCalls; ++c) { int x = cx + (int)(std::cos(at[c] * PI / 180) * R), y = cy + (int)(std::sin(at[c] * PI / 180) * R);
+						bool ready = s.support->charges(me, c) > 0 && s.support->seconds_left(me, c) == 0;
+						SDL_SetRenderDrawColor(ren, c == sel ? 60 : 15, c == sel ? 90 : 15, c == sel ? 140 : 25, 210); SDL_Rect b{x - bwd / 2, y - bh / 2, bwd, bh}; SDL_RenderFillRect(ren, &b);
+						hud.text_center(x, y - bh / 2 + 4, Support::title(c), ready ? white : grey);
+						int left = s.support->seconds_left(me, c); hud.text_center(x, y - bh / 2 + 4 + lh, bwgame::format("x%d%s", s.support->charges(me, c), left > 0 ? bwgame::format("  %d s", left).c_str() : ""), ready ? yellow : grey, true); }
+					SDL_SetRenderDrawColor(ren, 255, 220, 80, 255); double len = std::hypot(wheel_x, wheel_y), k = len > 1 ? std::min(1.0, R * 0.7 / len) : 0; SDL_RenderDrawLine(ren, cx, cy, cx + (int)(wheel_x * k), cy + (int)(wheel_y * k));
+					hud.text_center(cx, cy + R + bh, wheel_pick.ground ? "release C (or LMB) to call it where you aimed   RMB cancel" : "aim at the floor before opening the wheel", grey, true);
+				}
 				if (help) { // the controls of this mode, one per line
 					std::vector<std::string> L;
 					if (topdown && s.live()) L = {"LMB select (drag: a box of your units)   RMB order the selection", "T worker   Y combat unit   B supply at the mouse   X stop   E into the selected unit", "WASD / arrows / the window edge scroll   wheel zoom   MMB drag   minimap: click to move, RMB to order", std::string("V first person") + (s.fps ? "   F your hero" : "")};
 					else if (topdown) L = {"LMB follow a unit   WASD / arrows / edge scroll   wheel zoom   MMB drag   minimap click", s.watch ? "1 / 2 a player's eyes   0 all of it   P pause   = / - speed" : "TAB next unit   F free   P pause   = / - speed   R restart", "V first person"};
 					else if (s.fps && !commander) L = {s.fps->direct() ? "WASD walk (free movement: walk and shoot at once)" : "WASD move (StarCraft move orders; the hero stands still to shoot)", "Mouse aim   LMB (hold) fire   RMB walk to the crosshair", s.net() ? "F command your base from above (your hero fights on its own)" : "V / F command from above (the hero fights on its own)   F back into it", s.net() ? "Q leave the game (the other player wins)" : "R restart   P pause   = / - speed"};
+					if (s.mission && !topdown && !commander) { L.push_back("1 / 2 / 3 scan / supply drop / airstrike at the crosshair   hold C: the command wheel   G Stim Packs"); L.push_back("O the mission's objectives"); }
 					else if (s.inspecting) L = {"Mouse / A / D turn around the unit   W / S / wheel distance", "Space stop the circling   Up / Down eye height   R reset"};
 					else if (s.live()) L = {"LMB select under the crosshair (Shift adds)   RMB order (move, attack, gather, rally)", "E possess / release the selected unit (WASD drives it)   TAB next unit   F free camera", "T worker   Y combat unit   B supply at the crosshair   X stop", s.net() ? "F back to your hero   V from above" : "P pause   = / - speed   R restart   V top-down"};
 					else L = {"WASD fly (Shift faster)   TAB follow the next unit   F free camera", s.watch ? "1 / 2 a player's eyes   0 all of it" : "R restart", "P pause   = / - speed   V top-down"};

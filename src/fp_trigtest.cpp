@@ -6,6 +6,7 @@
 #include "fp_fps.h"
 #include "fp_mission.h"
 #include "fp_parity.h"
+#include "fp_support.h"
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
@@ -17,7 +18,7 @@ static int failures = 0;
 static void check(bool ok, const std::string& what) { std::cout << (ok ? "  ok   " : "  FAIL ") << what << "\n"; if (!ok) ++failures; }
 
 struct Run { std::unique_ptr<Game> g; std::unique_ptr<Mission> m; };
-static std::string data_dir, base_map;
+static std::string data_dir, base_map; static int g_hero_hp_max = 0;
 static Run open_run(const chk::Scenario& sc) {
 	std::vector<uint8_t> bytes = sc.bytes(); Run r; r.g = std::make_unique<Game>(); r.g->open_mission(data_dir, base_map, 1, &bytes);
 	r.m = std::make_unique<Mission>(*r.g, sc); return r;
@@ -107,6 +108,71 @@ int main(int argc, char** argv) {
 			Run a = open_run(pm.sc), b = open_run(pm.sc); std::vector<uint32_t> ha, hb; // the game goes on after the result too
 			for (int i = 0; i < 300; ++i) { a.g->step(); ha.push_back(a.g->state_hash()); b.g->step(); hb.push_back(b.g->state_hash()); }
 			check(!ha.empty() && ha == hb, bwgame::format("two runs of the create-order map agree on all %d frames' state hashes", (int)ha.size()).c_str()); } }
+		// 7. Support (fp_support.h): directives, the kit, stim, the three calls, their charges and cooldowns.
+		auto support_run = [&](std::vector<uint32_t>* hashes) {
+			chk::MissionMap m; m.players[0] = {kHuman, kTerran, 0}; m.players[7] = {kComputer, kZerg, 1};
+			m.loc("FP Hero", ax - 24, ay - 24, ax + 24, ay + 24); int B = m.loc("B", bx - 24, by - 24, bx + 24, by + 24);
+			m.units.push_back({Marine, ax, ay, 0}); m.units.push_back({Zergling, ax + 60, ay, 7});
+			auto& t = m.trigger({0}); t.conditions.push_back({kAlways});
+			t.actions.push_back({kComment, 0, m.str("fp: grant scan 2; cooldown scan 5")}); t.actions.push_back({kComment, 0, m.str("remember to add a briefing")});
+			t.actions.push_back({kComment, 0, m.str("fp: grnat scan; grant drop")}); t.actions.push_back({kComment, 0, m.str("  FP: damage 150")});
+			auto& u = m.trigger({0}); u.conditions.push_back({kBring, B, kCurrentPlayer, 1, Marine, kAtLeast}); u.actions.push_back({kComment, 0, m.str("fp: grant airstrike")});
+			Scenario sc = base; m.write_into(sc); Run r = open_run(sc); Fps f(*r.g, 7, 200, 200, 90, true); f.start_mission(mission_hero(*r.g, *r.m)); Support sup(*r.g, f, r.m.get());
+			auto step = [&](int n) { for (int i = 0; i < n; ++i) { r.g->step(); f.tick(); sup.tick(); if (hashes) hashes->push_back(r.g->state_hash()); } };
+			struct Out { bool directives, plain, late, typo, damage, heal, no_stim, stim, no_charge, scan, cooldown, again, drop, drop_gone, strike, strike_gone; std::string why; } o{};
+			unit_t* h = f.player(); g_hero_hp_max = h->unit_type->hitpoints.integer_part();
+			step(3);
+			o.directives = sup.charges(0, Support::kScan) == 2 && sup.cooldown(0, Support::kScan) == 5 && sup.charges(0, Support::kDrop) == 1;
+			o.plain = sup.reported().size() == 1; o.typo = o.plain && sup.reported()[0].find("grnat scan") != std::string::npos;
+			o.late = sup.charges(0, Support::kAirstrike) == 0;
+			// damage 150: the Gauss Rifle's 6 is 9 on an unarmoured Zergling
+			unit_t* z = nullptr; for (unit_t& e : r.g->st().player_units[7]) z = &e;
+			r.g->fn().u_set_status_flag(h, unit_t::status_flag_invincible, true);
+			int z0 = z ? (int)z->hp.integer_part() : 0; if (z) f.fire(z); int z1 = z ? (int)z->hp.integer_part() : 0;
+			o.damage = f.damage_percent() == 150 && z && z0 - z1 == 9; o.why += bwgame::format("damage %d->%d; ", z0, z1).c_str();
+			if (z) r.g->fn().kill_unit(z); step(2);
+			r.g->fn().set_unit_hp(h, fp8::integer(10)); sup.directive(0, "fp: heal"); o.heal = (int)h->hp.integer_part() == g_hero_hp_max;
+			int hp0 = (int)h->hp.integer_part(); o.no_stim = !f.stim_researched() && !f.can_stim(); f.stim(); step(1); o.no_stim = o.no_stim && (int)h->hp.integer_part() == hp0 && !f.stimmed();
+			r.g->st().tech_researched[0][TechTypes::Stim_Packs] = true;
+			f.stim(); step(1); double top = 0; for (int i = 0; i < 12; ++i) { f.drive(1, 0); step(1); top = std::max(top, f.speed()); } f.drive(0, 0); f.halt();
+			o.stim = f.stimmed() && (int)h->hp.integer_part() == hp0 - 10 && top > 270; o.why += bwgame::format("stim hp %d->%d top %.0f px/s; ", hp0, (int)h->hp.integer_part(), top).c_str();
+			o.no_charge = !sup.call(Support::kAirstrike, bx, by).empty();
+			o.scan = sup.call(Support::kScan, bx, by).empty(); step(2);
+			o.scan = o.scan && r.g->st().unit_counts[0][UnitTypes::Spell_Scanner_Sweep] == 1;
+			std::string again = sup.call(Support::kScan, bx, by); o.cooldown = again.find("ready in") != std::string::npos; o.why += "second scan: " + again + "; ";
+			step(5 * Support::kFrames); o.again = sup.call(Support::kScan, bx, by).empty() && sup.charges(0, Support::kScan) == 0 + 0; step(1); o.again = o.again && sup.charges(0, Support::kScan) == 0;
+			// the drop: the hero at half HP, the drop at its feet
+			r.g->fn().set_unit_hp(h, fp8::integer(g_hero_hp_max / 2)); bool sent = sup.call(Support::kDrop, h->sprite->position.x, h->sprite->position.y).empty(); int healed_at = -1;
+			for (int i = 0; i < 40 * Support::kFrames && (sup.in_progress() || i < 2); ++i) { step(1); if (healed_at < 0 && (int)h->hp.integer_part() == g_hero_hp_max) healed_at = i; }
+			auto alive_of = [&](UnitTypes t) { int n = 0; for (unit_t& e : r.g->st().player_units[0]) if (e.unit_type->id == t && !r.g->fn().unit_dying(&e)) ++n; return n; };
+			step(4); o.drop = sent && healed_at > 0; o.drop_gone = sup.in_progress() == 0 && alive_of(UnitTypes::Terran_Dropship) == 0 && r.m->deaths(0, (int)UnitTypes::Terran_Dropship) == 0;
+			o.why += bwgame::format("healed after %d frames; ", healed_at).c_str();
+			// the airstrike: the hero walks to B (the objective grants one), two Zerglings at A get the strike
+			f.place(bx, by); step(40); bool got = sup.charges(0, Support::kAirstrike) == 1; o.late = o.late && got;
+			unit_t* z2 = r.g->spawn(UnitTypes::Zerg_Zergling, xy{ax - 10, ay}, 7); unit_t* z3 = r.g->spawn(UnitTypes::Zerg_Zergling, xy{ax + 10, ay + 10}, 7);
+			int k0 = r.m->kills(0, Zergling); bool called = z2 && z3 && sup.call(Support::kAirstrike, ax, ay).empty(); int wraiths = 0;
+			for (int i = 0; i < 60 * Support::kFrames && (sup.in_progress() || i < 2); ++i) { step(1); wraiths = std::max(wraiths, (int)sup.units(Support::kAirstrike).size());
+				if (getenv("FP_DEBUG_STRIKE") && i % 24 == 0) { std::cout << "t" << i; for (unit_t* w : sup.units(Support::kAirstrike)) std::cout << " W(" << w->sprite->position.x << "," << w->sprite->position.y << " o" << (int)w->order_type->id << ")";
+					for (unit_t& e : r.g->st().player_units[7]) if (!r.g->fn().unit_dying(&e)) std::cout << " Z(" << e.sprite->position.x << "," << e.sprite->position.y << " hp" << (int)e.hp.integer_part() << ")"; std::cout << " hero(" << h->sprite->position.x << "," << h->sprite->position.y << ")\n"; } }
+			int zl = 0; for (unit_t& e : r.g->st().player_units[7]) if (!r.g->fn().unit_dying(&e)) ++zl;
+			o.strike = called && wraiths == 3 && zl == 0 && r.m->kills(0, Zergling) - k0 >= 2;
+			step(4); o.strike_gone = sup.in_progress() == 0 && alive_of(UnitTypes::Terran_Wraith) == 0 && r.m->deaths(0, (int)UnitTypes::Terran_Wraith) == 0;
+			o.why += bwgame::format("%d Wraiths, %d Zerglings left, kills +%d", wraiths, zl, r.m->kills(0, Zergling) - k0).c_str();
+			return o; };
+		{ std::vector<uint32_t> ha, hb; auto o = support_run(&ha); support_run(&hb);
+		  check(o.directives, "fp: directives: \"grant scan 2; cooldown scan 5\" gives 2 scans with a 5 s cooldown, the next comment's grant a drop");
+		  check(o.plain && o.typo, "a plain comment does nothing; \"grnat scan\" is reported once (" + (std::string)(o.typo ? "" : "not ") + "found) and the grant after it applies");
+		  check(o.late, "a grant on an objective's trigger applies only once its conditions hold (the airstrike when the hero reaches B)");
+		  check(o.damage, "kit: after \"fp: damage 150\" a Gauss Rifle shot takes 9 HP off a Zergling (" + o.why.substr(0, o.why.find(';')) + ")");
+		  check(o.heal, "kit: \"fp: heal\" restores the hero to full HP");
+		  check(o.no_stim, "Stim Packs without the research: G does nothing");
+		  check(o.stim, "Stim Packs researched: G costs 10 HP and the hero runs half again as fast (" + o.why + ")");
+		  check(o.no_charge, "a call without charges is refused");
+		  check(o.scan, "a scan puts the player's Scanner Sweep at the point");
+		  check(o.cooldown && o.again, "a second scan during its cooldown is refused, and accepted once the cooldown is over");
+		  check(o.drop && o.drop_gone, "a supply drop heals the hero, and the Dropship leaves without counting as a unit or a death");
+		  check(o.strike && o.strike_gone, "an airstrike's Wraiths kill the Zerglings (kills for the player) and leave without a trace");
+		  check(!ha.empty() && ha == hb, bwgame::format("two runs with the same calls agree on all %d frames", (int)ha.size()).c_str()); }
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "TRIGTEST FAILED" : "TRIGTEST PASSED") << "\n";
 	return failures ? 1 : 0;

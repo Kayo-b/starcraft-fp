@@ -95,6 +95,7 @@ struct MissionMap {
 	std::vector<std::string> strings; // string ids are 1-based
 	std::vector<Unit> units;
 	std::vector<Trigger> triggers;
+	std::vector<std::pair<int, int>> researched; // (player, tech id): researched from the start (PTEC / PTEx of the base map)
 
 	int str(const std::string& s) { for (size_t i = 0; i < strings.size(); ++i) if (strings[i] == s) return (int)i + 1; strings.push_back(s); return (int)strings.size(); }
 	// A location by name (1-based id), added if new.
@@ -134,6 +135,12 @@ struct MissionMap {
 				put16(trig, o + 24, A.extra); trig[o + 26] = (uint8_t)A.type; trig[o + 27] = (uint8_t)A.num; trig[o + 28] = (uint8_t)A.flags; }
 			for (size_t p = 0; p < 28; ++p) trig[base + 2372 + p] = T.players[p] ? 1 : 0; }
 		sc.set("TRIG", trig);
+		// player tech settings: availability[12][n], researched[12][n], global availability[n], global researched[n], uses the global[12][n]
+		for (auto [name, n] : {std::pair<const char*, int>{"PTEC", 24}, {"PTEx", 44}}) {
+			std::vector<uint8_t>* t = sc.find(name); if (!t || t->size() < (size_t)(12 * n * 3 + 2 * n)) continue;
+			for (auto [p, tech] : researched) { if (p < 0 || p >= 12 || tech < 0 || tech >= n) continue;
+				(*t)[p * n + tech] = 1; (*t)[12 * n + p * n + tech] = 1; (*t)[24 * n + 2 * n + p * n + tech] = 0; }
+		}
 		std::vector<uint8_t> sprp(4, 0); { int a = str(name), b = str(description.empty() ? name : description); put16(sprp, 0, a); put16(sprp, 2, b); }
 		sc.set("SPRP", sprp);
 		// STR last: every string above has its id by now. 1024 entries, as StarEdit writes; unused ones point at an empty string.
