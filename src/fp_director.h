@@ -10,6 +10,7 @@
 #include "fp_game.h"
 #include "fp_techtree.h"
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -30,7 +31,7 @@ public:
 
 	// ---- the list ----
 	// Adds an entry (unit, research, or upgrade up to level `count`). False if the name is not in the Terran tech table.
-	bool add(const std::string& name, int count = 1, bool maintain = false, int squad = 0) {
+	bool add(const std::string& name, int count = 1, bool maintain = false, int squad = 2) { // squad: 0 Escort, 1 Alpha, 2 Bravo (fp_squads.h)
 		const tech::Item* it = tech::find(name); if (!it || count < 1) return false;
 		Entry e; e.item = it; e.count = std::min(99, count); e.maintain = maintain && it->kind == tech::Kind::unit; e.squad = squad;
 		if (it->kind == tech::Kind::unit) for (unit_t& u : mine()) if (same_type(&u, it->id)) e.known.insert(uid(&u));
@@ -50,6 +51,13 @@ public:
 	void remove(size_t i) { if (i < entries_.size()) entries_.erase(entries_.begin() + (long)i); }
 	void raise(size_t i) { if (i > 0 && i < entries_.size()) std::swap(entries_[i], entries_[i - 1]); }
 	const std::vector<Entry>& entries() const { return entries_; }
+	// A building the player placed by hand (Bunker, Missile Turret) on `tile` (its top-left): its requirements first, then an
+	// SCV builds it there. False if it is not a building the director knows.
+	bool place(UnitTypes t, xy_t<size_t> tile) { const tech::Item* it = tech::find(tech::Kind::unit, (int)t); if (!it || it->at != UnitTypes::Terran_SCV) return false; placements_.push_back({t, tile}); return true; }
+	int placements() const { return (int)placements_.size(); }
+	// A unit made for an entry (its squad), for fp_squads.h; and what the HUD should say (placements dropped, ...).
+	std::function<void(unit_t*, int)> on_produced;
+	std::vector<std::string> notes;
 	// Expand to the nearest free base (an SCV goes there and builds a Command Center).
 	void expand() { expand_ = true; }
 	bool expanding() const { return expand_; }
@@ -71,6 +79,7 @@ public:
 		bool supply_wait = supply(now); // a Supply Depot due but not affordable yet: the money is kept for it
 		if (!supply_wait) train_workers(now);
 		if (expand_) do_expand(now);
+		do_placements(now);
 		bool money_block = supply_wait || (expand_ && minerals_ < 400);
 		for (size_t i = 0; i < entries_.size() && !money_block;) {
 			Entry& e = entries_[i]; int r = serve(e, now);
@@ -93,6 +102,8 @@ private:
 	int minerals_ = 0, gas_ = 0; bool issued_ = false, expand_ = false;
 	int blocked_frames_ = 0, main_minerals0_ = 0, main_minerals_ = 0;
 	std::vector<xy> placed_; std::vector<xy> sites_; bool sites_done_ = false;
+	struct Placement { UnitTypes type; xy_t<size_t> tile; };
+	std::vector<Placement> placements_;
 
 	state_functions& fn() { return g_.fn(); }
 	decltype(std::declval<state&>().player_units[0])& mine() { return g_.st().player_units[me_]; }
@@ -115,7 +126,7 @@ private:
 			for (unit_t& u : mine()) if (u.unit_type->id == p.type && !fn().u_completed(&u) && std::abs((int)(u.sprite->position.x / 32) - (int)p.tile.x) <= 4 && std::abs((int)(u.sprite->position.y / 32) - (int)p.tile.y) <= 4) return true; // it went up
 			return false; }), plans_.end());
 		for (auto it = busy_.begin(); it != busy_.end();) if (it->second < now) it = busy_.erase(it); else ++it;
-		for (Entry& e : entries_) { e.status.clear(); if (e.item->kind == tech::Kind::unit) for (unit_t& u : mine()) if (same_type(&u, e.item->id) && !e.known.count(uid(&u))) { e.known.insert(uid(&u)); ++e.produced; } }
+		for (Entry& e : entries_) { e.status.clear(); if (e.item->kind == tech::Kind::unit) for (unit_t& u : mine()) if (same_type(&u, e.item->id) && !e.known.count(uid(&u))) { e.known.insert(uid(&u)); ++e.produced; if (on_produced) on_produced(&u, e.squad); } }
 		if (g_.supply_used() >= g_.supply_available() && g_.supply_available() < 200) blocked_frames_ += kEvery;
 		if (unit_t* m = main_base()) { int left = 0; for (unit_t* r : fn().find_units({m->sprite->position - xy(400, 400), m->sprite->position + xy(400, 400)})) if (fn().unit_is_mineral_field(r)) left += r->building.resource.resource_count;
 			if (!main_minerals0_) main_minerals0_ = std::max(1, left); main_minerals_ = left; }
@@ -169,6 +180,8 @@ private:
 		for (unit_t* n : fn().find_units({xy(x0 * 32, y0 * 32), xy(x1 * 32, y1 * 32)})) if (fn().ut_building(n) || fn().ut_resource(n)) return false;
 		for (auto& p : plans_) { const unit_type_t* t = type(p.type); int px1 = (int)p.tile.x + t->placement_size.x / 32, py1 = (int)p.tile.y + t->placement_size.y / 32;
 			if ((int)p.tile.x < x1 && px1 > x0 && (int)p.tile.y < y1 && py1 > y0) return false; }
+		for (auto& p : placements_) { const unit_type_t* t = type(p.type); int px1 = (int)p.tile.x + t->placement_size.x / 32, py1 = (int)p.tile.y + t->placement_size.y / 32; // the player's spots are kept
+			if ((int)p.tile.x - 1 < x1 && px1 + 1 > x0 && (int)p.tile.y - 1 < y1 && py1 + 1 > y0) return false; }
 		return true; }
 	bool site(UnitTypes t, unit_t* worker, xy_t<size_t>& out) {
 		unit_t* base = main_base(); if (!base) return false; const unit_type_t* ut = type(t);
@@ -282,6 +295,22 @@ private:
 		e.status = "waiting for a free " + nice(it.at); return kWait;
 	}
 	int count_type(int id) { int n = 0; for (unit_t& u : mine()) if (same_type(&u, id) && !fn().unit_dying(&u)) ++n; return n; }
+
+	// ---- placements by hand ----
+	void do_placements(int now) {
+		for (size_t i = 0; i < placements_.size();) {
+			Placement& p = placements_[i]; const tech::Item* it = tech::find(tech::Kind::unit, (int)p.type); std::string why; bool ready = true;
+			for (UnitTypes n : it->needs) if (!ensure(n, now, why)) { ready = false; break; }
+			const unit_type_t* ut = type(p.type);
+			if (!ready || minerals_ < ut->mineral_cost) { ++i; continue; }
+			xy c{(int)p.tile.x * 32 + ut->placement_size.x / 2, (int)p.tile.y * 32 + ut->placement_size.y / 2};
+			unit_t* w = builder(c);
+			if (!w) { ++i; continue; }
+			if (!fn().can_place_building(w, me_, ut, c, false, false)) { notes.push_back(nice(p.type) + ": that spot is not free any more"); placements_.erase(placements_.begin() + (long)i); continue; }
+			order_select(w); g_.build(Orders::PlaceBuilding, p.type, p.tile); plans_.push_back({p.type, p.tile, uid(w), now + 20 * 24, false}); minerals_ -= ut->mineral_cost;
+			placements_.erase(placements_.begin() + (long)i);
+		}
+	}
 
 	// ---- expansion ----
 	void find_sites() {

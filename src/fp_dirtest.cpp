@@ -4,6 +4,7 @@
 //
 //   fp_dirtest DATA_DIR MAP.scm
 #include "fp_director.h"
+#include "fp_squads.h"
 #include <iostream>
 #include <memory>
 
@@ -114,6 +115,52 @@ int main(int argc, char** argv) {
 		  d.add("marine", 1); g->select(scv); bool acted = false, kept = true;
 		  for (int i = 0; i < 4 * 60 * 24; ++i) { g->step(); int before = g->st().current_minerals[g->owner()]; d.tick(); if (g->frame() % Director::kEvery == 0) { auto s = g->selection(); if (s.size() != 1 || s[0] != scv) kept = false; if (g->st().current_minerals[g->owner()] != before) acted = true; } }
 		  check(acted && kept, "the player's selection (an SCV) is put back after the director acts"); }
+		// 8. Squads (fp_squads.h) with the director: production fills a squad, orders reach every member (12 at a time),
+		// Escort follows the hero, Bravo defends the base, the selection is kept.
+		{ auto g = melee(); state_functions& fn = g->fn(); const int me = g->owner(); xy start = g->start_location(me);
+		  unit_t* hero = g->spawn(U::Hero_Jim_Raynor_Marine, xy{start.x, start.y + 96}, me); Fps f(*g, 7, 200, 200, 90, true); f.start_mission(hero);
+		  Squads sq(*g, &f); Director d(*g); d.on_produced = [&](unit_t* u, int s) { sq.join(u, s); };
+		  auto step = [&](int n) { for (int i = 0; i < n; ++i) { g->step(); f.tick(); d.tick(); sq.tick(); } };
+		  d.add("marine", 4, false, Squads::kAlpha); for (int i = 0; i < 8 * 60 * 24 && have(*g, U::Terran_Marine) < 4; ++i) step(1); step(24);
+		  int in_alpha = 0; for (unit_t& u : g->st().player_units[me]) if (u.unit_type->id == U::Terran_Marine && sq.squad_of(&u) == Squads::kAlpha) ++in_alpha;
+		  check(in_alpha == 4, bwgame::format("Marine x4 listed for Alpha: %d Marines in Alpha", in_alpha).c_str());
+		  auto far_point = [&](xy from, int dist) { for (int k = 0; k < 32; ++k) { double a = k * 0.19635; xy p{from.x + (int)(std::cos(a) * dist), from.y + (int)(std::sin(a) * dist)};
+				if (p.x > 64 && p.y > 64 && p.x < (int)g->st().game->map_width - 64 && p.y < (int)g->st().game->map_height - 64 && fn.is_walkable(p) && fn.is_reachable(from, p)) return p; } return xy{-1, -1}; };
+		  xy target = far_point(start, 800); sq.order(Squads::kAlpha, Squads::kAttack, target); step(24); int attacking = 0;
+		  for (unit_t* u : sq.members(Squads::kAlpha)) if (u->order_type->id == Orders::AttackMove && std::hypot(u->order_target.pos.x - target.x, u->order_target.pos.y - target.y) < 160) ++attacking; // a group's targets are spread around the point
+		  check(target.x > 0 && attacking == 4, bwgame::format("attack here: %d of 4 Alpha Marines attack-move to (%d,%d)", attacking, target.x, target.y).c_str());
+		  std::vector<unit_t*> many; for (int i = 0; i < 16; ++i) if (unit_t* u = g->spawn(U::Terran_Marine, xy{start.x - 160 + (i % 4) * 24, start.y + 160 + (i / 4) * 24}, me)) many.push_back(u);
+		  step(24); g->select(hero); sq.order(Squads::kBravo, Squads::kHold, xy{0, 0}); step(24); int holding = 0; for (unit_t* u : many) if (u->order_type->id == Orders::HoldPosition) ++holding;
+		  auto sel = g->selection();
+		  check(many.size() == 16 && holding == 16 && sq.squad_of(many[0]) == Squads::kBravo, bwgame::format("16 Marines joined Bravo on their own; told to hold, %d of 16 hold (sent 12 at a time)", holding).c_str());
+		  check(sel.size() == 1 && sel[0] == hero, "the hero is selected again after the squad order");
+		  std::vector<unit_t*> esc; for (int i = 0; i < 3; ++i) if (unit_t* u = g->spawn(U::Terran_Marine, xy{hero->sprite->position.x + 40 + i * 20, hero->sprite->position.y}, me)) { sq.join(u, Squads::kEscort); esc.push_back(u); }
+		  xy away = far_point(hero->sprite->position, 600); f.place(away.x, away.y); step(15 * 24); int near = 0;
+		  for (unit_t* u : esc) if (std::hypot(u->sprite->position.x - hero->sprite->position.x, u->sprite->position.y - hero->sprite->position.y) <= 256) ++near;
+		  check(away.x > 0 && near == 3, bwgame::format("the hero walks 600 px away: %d of 3 Escort Marines are within 256 px 15 s later", near).c_str());
+		  sq.order(Squads::kBravo, Squads::kDefend, xy{0, 0}); xy out = far_point(start, 900); unit_t* stray = out.x > 0 ? g->spawn(U::Terran_Marine, out, me) : nullptr; step(30 * 24);
+		  check(stray && sq.squad_of(stray) == Squads::kBravo && std::hypot(stray->sprite->position.x - start.x, stray->sprite->position.y - start.y) < 420, "a Marine 900 px out joins Bravo and walks back to defend the base"); }
+
+		// 9. Placements by hand: a Bunker on a chosen tile (its Barracks first); a Missile Turret (its Engineering Bay first).
+		{ auto g = melee(); state_functions& fn = g->fn(); const int me = g->owner(); Director d(*g);
+		  unit_t* scv = nullptr; for (unit_t& u : g->st().player_units[me]) if (u.unit_type->id == U::Terran_SCV) scv = &u;
+		  unit_t* cc = nullptr; for (unit_t& u : g->st().player_units[me]) if (u.unit_type->id == U::Terran_Command_Center) cc = &u;
+		  auto spot = [&](U t, int ring) { const unit_type_t* ut = fn.get_unit_type(t); int bx = cc->sprite->position.x / 32, by = cc->sprite->position.y / 32;
+			for (int r = ring; r <= ring + 6; ++r) for (int dy = -r; dy <= r; ++dy) for (int dx = -r; dx <= r; ++dx) { if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+				xy c{(bx + dx) * 32 + ut->placement_size.x / 2, (by + dy) * 32 + ut->placement_size.y / 2}; bool res = false;
+				for (unit_t* n : fn.find_units({c - xy(200, 200), c + xy(200, 200)})) if (fn.ut_resource(n)) res = true;
+				if (!res && fn.can_place_building(scv, me, ut, c, false, false)) return xy_t<size_t>{(size_t)(bx + dx), (size_t)(by + dy)}; }
+			return xy_t<size_t>{0, 0}; };
+		  xy_t<size_t> bt = spot(U::Terran_Bunker, 6), tt = spot(U::Terran_Missile_Turret, 9);
+		  d.place(U::Terran_Bunker, bt); d.place(U::Terran_Missile_Turret, tt);
+		  run(*g, d, 10 * 60 * 24, [&] { return have(*g, U::Terran_Bunker, false) && have(*g, U::Terran_Missile_Turret, false); });
+		  auto at_tile = [&](U t, xy_t<size_t> tile) { const unit_type_t* ut = fn.get_unit_type(t); xy c{(int)tile.x * 32 + ut->placement_size.x / 2, (int)tile.y * 32 + ut->placement_size.y / 2};
+			for (unit_t& u : g->st().player_units[me]) if (u.unit_type->id == t && std::abs(u.sprite->position.x - c.x) <= 2 && std::abs(u.sprite->position.y - c.y) <= 2) return true; return false; };
+		  if (getenv("FP_DEBUG_PLACE")) { std::cout << "bunker tile " << bt.x << "," << bt.y << " turret tile " << tt.x << "," << tt.y << " placements left " << d.placements() << " frame " << g->frame() << "\n";
+			for (auto& n : d.notes) std::cout << "note: " << n << "\n"; for (unit_t& u : g->st().player_units[me]) if (fn.ut_building(&u)) std::cout << "  " << (int)u.unit_type->id << " at " << u.sprite->position.x << "," << u.sprite->position.y << "\n";
+			for (auto& e : d.entries()) std::cout << "entry " << e.item->name << " " << e.status << "\n"; }
+		  check(bt.x && at_tile(U::Terran_Bunker, bt) && have(*g, U::Terran_Barracks, false), "a Bunker placed by hand goes up on its tile, after the Barracks it needs");
+		  check(tt.x && at_tile(U::Terran_Missile_Turret, tt) && have(*g, U::Terran_Engineering_Bay, false), "a Missile Turret placed by hand goes up on its tile, after an Engineering Bay"); }
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "DIRTEST FAILED" : "DIRTEST PASSED") << "\n";
 	return failures ? 1 : 0;
