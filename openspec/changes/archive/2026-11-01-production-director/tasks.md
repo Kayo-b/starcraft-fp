@@ -23,4 +23,4 @@
 
 - [x] 5.1 README, `docs/PLAN.md` (roadmap row 5); verify the commands shown run.
 - [x] 5.2 `make test` (with `fp_dirtest`), every window self-test, `--autotest`, golden views; verify all pass and the golden views are unchanged.
-- [ ] 5.3 Commit on `fp-director`, merge to `main`; verify `git log main`.
+- [x] 5.3 Commit on `fp-director`, merge to `main`; verify `git log main`.
