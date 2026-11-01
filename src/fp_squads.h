@@ -21,7 +21,7 @@ public:
 	static const char* name(int s) { static const char* n[kSquads] = {"Escort", "Alpha", "Bravo"}; return s >= 0 && s < kSquads ? n[s] : "?"; }
 	static const char* order_name(int o) { static const char* n[5] = {"follow me", "attack", "move", "hold", "defend the base"}; return o >= 0 && o < 5 ? n[o] : "?"; }
 
-	Squads(Game& g, Fps* f) : g_(g), f_(f), me_(g.owner()) { orders_[kEscort] = {kFollow, {0, 0}, true}; orders_[kAlpha] = {kDefend, {0, 0}, true}; orders_[kBravo] = {kDefend, {0, 0}, true}; }
+	Squads(Game& g, Fps* f, int player = -1) : g_(g), f_(f), me_(player < 0 ? g.owner() : player) { orders_[kEscort] = {kFollow, {0, 0}, true}; orders_[kAlpha] = {kDefend, {0, 0}, true}; orders_[kBravo] = {kDefend, {0, 0}, true}; }
 
 	void join(unit_t* u, int squad) { if (u && squad >= 0 && squad < kSquads) { member_[uid(u)] = squad; fresh_.push_back(uid(u)); } }
 	void order(int squad, Order o, xy at) { if (squad < 0 || squad >= kSquads) return; if (squad == kEscort) o = kFollow; orders_[squad] = {o, at, true}; }
@@ -33,10 +33,10 @@ public:
 	// Once per simulation frame.
 	void tick() {
 		const int now = g_.frame(); if (now % kEvery) return;
-		std::vector<unit_t*> sel = g_.selection(); issued_ = false;
+		std::vector<unit_t*> sel = g_.selection_of(me_); issued_ = false;
 		for (auto it = member_.begin(); it != member_.end();) { unit_t* u = by_id(it->first); if (!u || g_.fn().unit_dying(u) || u->owner != me_) it = member_.erase(it); else ++it; }
 		for (unit_t& u : g_.st().player_units[me_]) if (combat(&u) && !member_.count(uid(&u))) join(&u, kBravo);
-		unit_t* hero = f_ ? f_->player() : nullptr;
+		unit_t* hero = f_ ? f_->hero(me_) : nullptr;
 		for (int s = 0; s < kSquads; ++s) {
 			Ord& o = orders_[s]; std::vector<unit_t*> all = members(s); if (all.empty()) { o.pending = o.pending && false; continue; }
 			xy target = o.at; Orders kind = o.kind == kMove ? Orders::Move : o.kind == kHold ? Orders::HoldPosition : Orders::AttackMove;
@@ -50,13 +50,13 @@ public:
 						if (dx * dx + dy * dy > far * far && u->order_type->id != Orders::AttackUnit && std::find(to.begin(), to.end(), u) == to.end()) to.push_back(u); } }
 			for (size_t i = 0; i < to.size(); i += 12) {
 				std::vector<unit_t*> group(to.begin() + (long)i, to.begin() + (long)std::min(to.size(), i + 12));
-				g_.select(group); issued_ = true;
-				if (kind == Orders::HoldPosition) g_.hold(); else g_.order(kind, target, nullptr);
+				g_.select_as(me_, group); issued_ = true;
+				if (kind == Orders::HoldPosition) g_.hold_as(me_); else g_.order_as(me_, kind, target, nullptr);
 			}
 			o.pending = false;
 		}
 		fresh_.clear();
-		if (issued_ && !sel.empty()) g_.select(sel);
+		if (issued_ && !sel.empty()) g_.select_as(me_, sel);
 	}
 
 private:
@@ -71,7 +71,7 @@ private:
 	unit_t* base() { unit_t* b = nullptr; for (unit_t& u : g_.st().player_units[me_]) if (g_.fn().ut_resource_depot(&u) && !g_.fn().unit_dying(&u) && (!b || uid(&u) < uid(b))) b = &u; return b; }
 	bool combat(unit_t* u) {
 		if (g_.fn().unit_dying(u) || !g_.fn().u_completed(u) || g_.fn().ut_worker(u) || g_.fn().ut_building(u) || g_.fn().ut_turret(u)) return false;
-		if (f_ && u == f_->player()) return false;
+		if (f_ && u == f_->hero(me_)) return false;
 		UnitTypes t = u->unit_type->id; if (t == UnitTypes::Spell_Scanner_Sweep || t == UnitTypes::Spell_Dark_Swarm || t == UnitTypes::Spell_Disruption_Web || t == UnitTypes::Terran_Nuclear_Missile) return false;
 		return true;
 	}

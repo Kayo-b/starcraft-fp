@@ -137,7 +137,7 @@ change.
 | 4 | `enemy-behavior` | guard, patrol, alert; the first full mission (Outpost Raid): spec-ops playable end to end | `done` |
 | 5 | `production-director` | production goals, tech graph, automatic economy, expand order | `done` |
 | 6 | `squads-and-wheel` | three squads, the full wheel, bunker and turret placement (`--skirmish`) | `done` |
-| 7 | `mode-multiplayer-fp` | TvT rules, AI opponent through the director: multiplayer playable | `todo` |
+| 7 | `mode-multiplayer-fp` | TvT rules, AI opponent through the director: multiplayer playable | `done` |
 | 8 | `trigger-engine-full` | Use Map Settings compatibility | `todo` |
 | 9 | `campaign-ai`, `campaign-mode` | `aiscript.bin` interpreter; the original campaigns in first person | `todo` |
 

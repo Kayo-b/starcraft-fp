@@ -217,6 +217,20 @@ public:
 	}
 	bool stop() { ActionWriter w; w.u8(26).u8(0); return command(w); }
 	bool hold() { ActionWriter w; w.u8(43).u8(0); return command(w); } // Hold Position, the selection
+	// Commands as player p (fp_director.h, fp_squads.h, fp_ai.h): the local player's go out as commands (the network,
+	// recordings); another player's (an AI: single player only) are applied directly, as that player.
+	bool select_as(int p, const std::vector<unit_t*>& us) { if (p == owner_) return select(us); if (net_ || us.empty()) return false; std::vector<unit_t*> v(us.begin(), us.begin() + (long)std::min<size_t>(us.size(), 12)); return act_->action_select(p, v); }
+	bool select_as(int p, unit_t* u) { return select_as(p, std::vector<unit_t*>{u}); }
+	bool train_as(int p, UnitTypes t) { if (p == owner_) return train(t); return !net_ && act_->action_train(p, fn().get_unit_type(t)); }
+	bool build_as(int p, Orders o, UnitTypes t, xy_t<size_t> tile) { if (p == owner_) return build(o, t, tile); return !net_ && act_->action_build(p, fn().get_order_type(o), fn().get_unit_type(t), tile); }
+	bool research_as(int p, TechTypes t) { if (p == owner_) return research(t); return !net_ && act_->action_research(p, fn().get_tech_type(t)); }
+	bool upgrade_as(int p, UpgradeTypes t) { if (p == owner_) return upgrade(t); return !net_ && act_->action_upgrade(p, fn().get_upgrade_type(t)); }
+	bool order_as(int p, Orders o, xy pos, unit_t* target) { if (p == owner_) return order(o, pos, target); return !net_ && act_->action_order(p, fn().get_order_type(o), pos, target, nullptr, false); }
+	bool smart_as(int p, xy pos, unit_t* target) { if (p == owner_) return smart_order(pos, target); return !net_ && act_->action_default_order(p, pos, target, nullptr, false); }
+	bool hold_as(int p) { if (p == owner_) return hold(); return !net_ && act_->action_hold_position(p, false); }
+	std::vector<unit_t*> selection_of(int p) { if (p == owner_) return selection(); std::vector<unit_t*> r; for (unit_t* u : act_->selected_units(p)) r.push_back(u); return r; }
+	int supply_used(int p) { return st().supply_used[p][(int)st().players[p].race].integer_part(); }
+	int supply_available(int p) { return st().supply_available[p][(int)st().players[p].race].integer_part(); }
 	bool train(UnitTypes t) { ActionWriter w; w.u8(31).u16((int)t); return command(w); }
 	bool build(Orders o, UnitTypes t, xy_t<size_t> tile) { ActionWriter w; w.u8(12).u8((int)o).u16((int)tile.x).u16((int)tile.y).u16((int)t); return command(w); }
 	bool research(TechTypes t) { ActionWriter w; w.u8(48).u8((int)t); return command(w); }   // at the selected building
