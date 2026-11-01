@@ -30,7 +30,7 @@
 
 - [x] 6.1 README (mission mode, parity maps), `docs/PLAN.md` (roadmap row 2); verify the commands shown run.
 - [x] 6.2 `make test` (now with `fp_trigtest`), every window self-test including the mission one, `--autotest`, golden views; verify all pass and the golden views are unchanged.
-- [ ] 6.3 Commit on `fp-trigger-engine`, merge to `main`; verify `git log main`.
+- [x] 6.3 Commit on `fp-trigger-engine`, merge to `main`; verify `git log main`.
 
 ## Workflow follow-up
 
