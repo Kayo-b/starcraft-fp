@@ -14,6 +14,7 @@ Status: **prototype v0.4**. First-person view over OpenBW state with Remastered 
     ./run.sh --fps                    # FPS wave mode on GAME_MAP, free movement: walk and shoot at the same time
     ./run.sh --fps --fps-order-move   # FPS wave mode with StarCraft move orders instead (the hero stands still to shoot)
     ./run.sh --game MAP --mission     # a Use Map Settings map played in first person: its triggers, you as one hero
+    ./run.sh --game MAP --skirmish    # your hero and base: the production director, three squads and the command wheel
     ./run.sh --game MAP               # live RTS-style sandbox: possess a unit, give orders
     ./run.sh --host / --join HOST     # 1v1 over the network: a hero and a base each (see Multiplayer below)
     ./run.sh --inspect                # one Marine standing on GAME_MAP, the camera circling it (--inspect-unit ID: another unit)
@@ -106,6 +107,18 @@ adds production buildings (up to three of a kind) when money piles up, trains SC
 staffs Refineries, keeps supply ahead, and expands on order (the HUD prompts it once the main base's minerals are 75% gone). It acts only
 through your own commands, so it works in a multiplayer game too, and puts your selection back after acting. The panel at the top right
 lists the entries and what each is doing. In the sandbox: `./run.sh --game "(2)Bottleneck" --produce siege_tank:2,siege_mode`.
+
+### Skirmish, squads and the command wheel (`--game MAP --skirmish`)
+Your hero next to a melee base (Command Center, four SCVs), with the production director running for you, as in a multiplayer game (the
+other base gets an AI in the next step). You play the hero; **hold C** for the command wheel, aim with the crosshair before opening it:
+- **Squads**: Escort (follows you), Alpha and Bravo (attack here, move here, hold, follow me, defend the base; Bravo starts defending the
+  base), and "new units join ..." for each. Units made for the list join the squad that was chosen; other combat units join Bravo. Orders
+  go out as your own commands, to every member in selections of up to 12.
+- **Produce**: a unit (the mouse wheel sets how many, 1-20; Shift makes it "maintain"), or "remove last". **Research**: researches and the
+  next upgrade level. **Build**: Bunker or Missile Turret: its footprint follows the crosshair (green: it can go there), LMB places it (the
+  director builds what it needs first, then an SCV builds it there), RMB cancels. **Expand**: the director takes the nearest free base.
+- In the rings: move the mouse toward an entry, LMB or release C to open a branch or do it, RMB goes back a ring. Missions keep their
+  one-ring support wheel (scan up, drop lower right, airstrike lower left).
 
 ### Multiplayer 1v1 (`--game MAP --host [PORT]` / `--game MAP --join HOST[:PORT]`)
 Two players over TCP, each on their own computer (or two windows on one). StarCraft melee start: each player gets a town hall,

@@ -56,6 +56,8 @@
 #include "fp_support.h"
 #include "fp_behavior.h"
 #include "fp_director.h"
+#include "fp_squads.h"
+#include "fp_wheel.h"
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include <algorithm>
@@ -75,7 +77,7 @@ using Clock = std::chrono::steady_clock;
 
 
 struct Args {
-	std::string data, input, game_map, screenshot, weapons, models, eyelevel; bool replay = true, topdown = false, autotest = false, fullscreen = false, no_capture = false, selftest_input = false, fps = false, mission = false, director = false, direct = true, order_move = false, no_vsync = false, model_units = false, inspect = false; int fire_rate = 200, range_pct = 200, speed_pct = 90, inspect_type = 0;
+	std::string data, input, game_map, screenshot, weapons, models, eyelevel; bool replay = true, topdown = false, autotest = false, fullscreen = false, no_capture = false, selftest_input = false, fps = false, mission = false, director = false, skirmish = false, direct = true, order_move = false, no_vsync = false, model_units = false, inspect = false; int fire_rate = 200, range_pct = 200, speed_pct = 90, inspect_type = 0;
 	int rw = 640, rh = 400, ww = 1280, wh = 800, start_frame = 0; double speed = 1.0, sens = 1.0; // sens: mouse turn/look rate (--sens)
 	race_t race = race_t::terran, enemy = race_t::protoss;
 	RenderParams rp;
@@ -100,6 +102,8 @@ struct Session {
 	std::unique_ptr<Support> support; // --mission: fp: directives, support calls, the hero's kit (fp_support.h)
 	std::unique_ptr<Behavior> behavior; // --mission: the computer players' soldiers (fp_behavior.h)
 	std::unique_ptr<Director> director; // --director: the production director (fp_director.h)
+	std::unique_ptr<Squads> squads;     // with the director and a hero: the three squads (fp_squads.h)
+	bool skirmish = false;              // --skirmish: your hero and base against the other base, single player
 	bool watch = false; std::unique_ptr<Fps> watched; // --watch: a recorded game and its FPS layer, which nobody plays
 	ModelLibrary* models = nullptr; // 3D models (kept across restarts: loaded models stay cached)
 	int model_mode = Renderer::kModelsBuildings; // kept across restarts; M cycles it
@@ -107,7 +111,7 @@ struct Session {
 	unit_t* inspected() { return inspecting && game ? game->fn().get_unit(inspect_id) : nullptr; }
 	bool eyelevel = true;                         // eye-level sprites when loaded (--eyelevel); kept across restarts, L toggles
 	void open(Assets& assets, const Args& a) {
-		r.reset(); player.reset(); director.reset(); behavior.reset(); support.reset(); fps.reset(); watched.reset(); mission.reset(); game.reset(); watch = false;
+		r.reset(); player.reset(); squads.reset(); director.reset(); behavior.reset(); support.reset(); fps.reset(); watched.reset(); mission.reset(); game.reset(); watch = false; skirmish = false;
 		// what playback needs to make the same FPS layer: on, versus, fire rate, range, speed, free movement
 		auto settings = [&](bool versus) { return std::vector<int32_t>{a.fps ? 1 : 0, versus ? 1 : 0, a.fire_rate, a.range_pct, a.speed_pct, a.direct ? 1 : 0}; };
 		if (!a.watch.empty()) {
@@ -138,6 +142,12 @@ struct Session {
 			if (!a.direct) std::cout << "mission: --fps-order-move plays the hero untuned (its weapon is shared with the map's other units)" << std::endl;
 			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
 			r->set_viewer(game->owner()); // the fog of war: other players' units only where yours see them
+		} else if (!a.game_map.empty() && a.skirmish) { // a melee base and a hero each, as in multiplayer, single player
+			replay = false; skirmish = true; game = std::make_unique<Game>(); game->open(a.data, a.game_map, a.race, a.enemy, 1, false);
+			fps = std::make_unique<Fps>(*game, 7, a.fire_rate, a.range_pct, a.speed_pct, a.direct, true);
+			if (!fps->start()) error("the map has no room for the heroes at the start locations");
+			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
+			r->set_viewer(game->owner());
 		} else if (!a.game_map.empty()) {
 			replay = false; game = std::make_unique<Game>(); game->open(a.data, a.game_map, a.race, a.enemy, 1, a.fps || a.inspect);
 			if (!a.record.empty() && !game->record(a.record, settings(false))) std::cerr << "cannot write the recording " << a.record << "\n";
@@ -157,7 +167,8 @@ struct Session {
 		if (a.director && game && !watch) { // the production director acts for this player (fp_director.h)
 			director = std::make_unique<Director>(*game); std::string bad;
 			if (!a.produce.empty() && !director->add_list(a.produce, bad)) std::cerr << "--produce: not in the Terran tech table: " << bad << "\n";
-			if (game->st().players[game->owner()].race != race_t::terran) std::cout << "director: Terran only for now; it will do nothing useful for this race" << std::endl; }
+			if (game->st().players[game->owner()].race != race_t::terran) std::cout << "director: Terran only for now; it will do nothing useful for this race" << std::endl;
+			if (fps) { squads = std::make_unique<Squads>(*game, fps.get()); director->on_produced = [this](unit_t* u, int sq) { squads->join(u, sq); }; } }
 		if (models) { r->set_models(models); r->set_model_mode(model_mode); }
 		r->set_eyelevel(eyelevel);
 		r->update_units();
@@ -167,7 +178,7 @@ struct Session {
 	bool done() { return (replay && player && player->is_done()) || (watch && game->playback_done()) || (mission && (mission->end() != Mission::End::none || !fps->alive())); }
 	// One frame. Multiplayer: false while the other player has not caught up (or after the games disagreed).
 	bool step() {
-		if (game) { if (!game->step()) return false; if (fps) fps->tick(); if (support) support->tick(); if (behavior) behavior->tick(); if (director) director->tick(); if (watched) watched->tick(); }
+		if (game) { if (!game->step()) return false; if (fps) fps->tick(); if (support) support->tick(); if (behavior) behavior->tick(); if (director) director->tick(); if (squads) squads->tick(); if (watched) watched->tick(); }
 		else if (replay) player->next_frame(); else static_cast<game_player&>(*player).next_frame();
 		return true;
 	}
@@ -390,6 +401,7 @@ int main(int argc, char** argv) {
 		else if (k == "--fps") a.fps = true;
 		else if (k == "--mission") { a.mission = true; a.fps = true; }
 		else if (k == "--director") a.director = true;
+		else if (k == "--skirmish") { a.skirmish = true; a.director = true; }
 		else if (k == "--produce") { a.director = true; a.produce = next(); }
 		else if (k == "--fire-rate") a.fire_rate = atoi(next());
 		else if (k == "--range") a.range_pct = atoi(next());
@@ -433,6 +445,7 @@ int main(int argc, char** argv) {
 	}
 	if (!a.watch.empty() && (a.net || a.autotest || a.fps || !a.input.empty())) die("--watch plays a recording: no --host/--join, --fps, --replay/--map or --autotest with it (--game MAP only names where the map is)");
 	if (a.fps && a.game_map.empty()) die("--fps needs --game MAP");
+	if (a.skirmish && (a.game_map.empty() || a.net || a.mission || a.inspect || !a.watch.empty() || a.fps)) die("--skirmish: --game MAP, single player (your hero and base against the other base)");
 	if (a.director && (a.game_map.empty() || a.mission || a.inspect || !a.watch.empty() || (a.fps && !a.net))) die("--director / --produce: in the sandbox (--game MAP) or a multiplayer game");
 	if (a.mission && (a.net || a.inspect || !a.watch.empty() || !a.record.empty())) die("--mission is single player (no --host/--join, --inspect, --watch or --record with it)");
 	if (a.inspect && (a.game_map.empty() || a.fps)) die("--inspect needs --game MAP, and is a mode of its own (not with --fps)");
@@ -454,7 +467,7 @@ int main(int argc, char** argv) {
 		a.fps = true; a.speed = 1.0; a.netopt.wait_seconds = a.netopt.host ? 0 : 60; // the host waits for a player; a joiner retries for a minute
 		if (a.netopt.name == "player") if (const char* u = getenv("USER")) if (*u) a.netopt.name = u;
 	}
-	if (a.data.empty() || (a.input.empty() && a.game_map.empty() && a.watch.empty())) die("usage: fp_play --data DIR (--replay FILE | --game MAP [--race R] [--enemy R] [(--host [PORT] [--latency N|auto] | --join HOST[:PORT]) [--name NAME] [--no-record]] [--record FILE.fpr] [--fps [--weapons MOD_DIR] [--fps-order-move] [--fire-rate N] [--range N] [--speed N]] | --game MAP --mission (a Use Map Settings map: its triggers, you as one hero) | --game MAP [--director] [--produce LIST] | --game MAP --inspect [--inspect-unit ID] | --map FILE | --watch FILE.fpr [--game MAP]) [--res WxH] [--window WxH] [--sim-speed X] [--start-frame N] [--fullscreen] [--no-capture] [--no-vsync] [--view-dist PX] [--eye PX] [--level-h PX] [--fov DEG] [--sens X] [--models DIR [--model-units]] [--eyelevel DIR] [--topdown] [--selftest-input] [--autotest [--screenshot F.ppm]]");
+	if (a.data.empty() || (a.input.empty() && a.game_map.empty() && a.watch.empty())) die("usage: fp_play --data DIR (--replay FILE | --game MAP [--race R] [--enemy R] [(--host [PORT] [--latency N|auto] | --join HOST[:PORT]) [--name NAME] [--no-record]] [--record FILE.fpr] [--fps [--weapons MOD_DIR] [--fps-order-move] [--fire-rate N] [--range N] [--speed N]] | --game MAP --mission (a Use Map Settings map: its triggers, you as one hero) | --game MAP --skirmish (your hero and base, the director, squads and the command wheel) | --game MAP [--director] [--produce LIST] | --game MAP --inspect [--inspect-unit ID] | --map FILE | --watch FILE.fpr [--game MAP]) [--res WxH] [--window WxH] [--sim-speed X] [--start-frame N] [--fullscreen] [--no-capture] [--no-vsync] [--view-dist PX] [--eye PX] [--level-h PX] [--fov DEG] [--sens X] [--models DIR [--model-units]] [--eyelevel DIR] [--topdown] [--selftest-input] [--autotest [--screenshot F.ppm]]");
 	try {
 		Assets assets(a.data);
 		if (!a.eyelevel.empty()) assets.set_eyelevel_dir(a.eyelevel);
@@ -501,15 +514,58 @@ int main(int argc, char** argv) {
 		Pick pick; Overlay ov; bool moving = false; int last_move_order = -100;
 		double orb_dist = 56; bool orb_auto = true; const double kOrbitDegPerSec = 24; // --inspect: camera distance, circling on/off
 		bool firing = false, fire_ready = false, enemy_aimed = false; int last_shots = 0, last_hp = -1, pain_plays = 0, death_plays = 0; double flash = 0, pain_cd = 0; bool dead_seen = false;
-		bool wheel = false; double wheel_x = 0, wheel_y = 0; Pick wheel_pick; // C: the command wheel (its selection vector, the target noted when it opened)
-		bool help = false, show_objectives = true; int objectives_seen = -1; std::string compass_mark; // O: the mission's objectives panel // H: the controls overlay; the cardinal mark at the compass's centre (tests)
-		// Support calls at the crosshair (keys 1-3) and through the wheel (C), the local player's (fp_support.h).
+		// C: the command wheel (fp_wheel.h): its tree, the target noted when it opened; Build: the building being placed at the
+		// crosshair (None: no placing); the squad new production joins.
+		Wheel wh; Pick wheel_pick; UnitTypes placing = UnitTypes::None; int join_squad = Squads::kBravo;
+		enum : int { kWSupport = 1, kWSquad, kWJoin, kWProduce, kWRemoveLast, kWResearch, kWBuild, kWExpand };
+		auto leaf = [](const std::string& l, int act, int arg) { WheelItem w; w.label = l; w.action = act; w.arg = arg; return w; };
+		auto nice_name = [](std::string n) { for (auto& c : n) if (c == '_') c = ' '; if (!n.empty()) n[0] = (char)std::toupper((unsigned char)n[0]); return n; };
+		auto build_wheel = [&]() {
+			wh.root = WheelItem{}; wh.close(); placing = UnitTypes::None; join_squad = Squads::kBravo;
+			std::vector<WheelItem> support; for (int c = 0; c < Support::kCalls; ++c) support.push_back(leaf(Support::title(c), kWSupport, c));
+			if (!s.director) { wh.root.children = support; return; }
+			WheelItem squads; squads.label = "Squads";
+			for (int q = 0; q < Squads::kSquads; ++q) { WheelItem b; b.label = Squads::name(q);
+				if (q == Squads::kEscort) b.children = {leaf("Follow me", kWSquad, q * 8 + Squads::kFollow), leaf("New units join Escort", kWJoin, q)};
+				else b.children = {leaf("Attack here", kWSquad, q * 8 + Squads::kAttack), leaf("Move here", kWSquad, q * 8 + Squads::kMove), leaf("Hold", kWSquad, q * 8 + Squads::kHold),
+					leaf("Follow me", kWSquad, q * 8 + Squads::kFollow), leaf("Defend the base", kWSquad, q * 8 + Squads::kDefend), leaf(std::string("New units join ") + Squads::name(q), kWJoin, q)};
+				squads.children.push_back(b); }
+			WheelItem produce; produce.label = "Produce";
+			for (const char* n : {"marine", "firebat", "medic", "vulture", "siege_tank", "goliath", "wraith", "science_vessel"}) produce.children.push_back(leaf(nice_name(n), kWProduce, (int)(tech::find(n) - &tech::terran()[0])));
+			produce.children.push_back(leaf("Remove last", kWRemoveLast, 0));
+			WheelItem research; research.label = "Research";
+			for (const char* n : {"stim_packs", "u238_shells", "siege_mode", "infantry_weapons", "infantry_armor", "vehicle_weapons", "vehicle_plating", "cloaking_field"}) research.children.push_back(leaf(nice_name(n), kWResearch, (int)(tech::find(n) - &tech::terran()[0])));
+			WheelItem build; build.label = "Build"; build.children = {leaf("Bunker", kWBuild, (int)UnitTypes::Terran_Bunker), leaf("Missile Turret", kWBuild, (int)UnitTypes::Terran_Missile_Turret)};
+			wh.root.children = {squads, produce, research, build, leaf("Expand", kWExpand, 0)};
+			if (s.support) { WheelItem sup; sup.label = "Support"; sup.children = support; wh.root.children.push_back(sup); }
+		};
+		build_wheel();
 		auto support_key = [&](int c) { std::string why = s.support->call(c, pick.gx, pick.gy, pick.ground); cmd.say(why.empty() ? std::string(Support::title(c)) + " called" : why); };
-		auto wheel_choice = [&]() -> int { if (std::hypot(wheel_x, wheel_y) < 30) return -1; // up: scan; lower right: drop; lower left: airstrike
-			const double PI = 3.14159265358979323846, ang = std::atan2(wheel_y, wheel_x) * 180 / PI; const double at[3] = {-90, 30, 150}; int best = -1; double bd = 1e9;
-			for (int c = 0; c < 3; ++c) { double d = std::fabs(std::remainder(ang - at[c], 360.0)); if (d < bd) { bd = d; best = c; } } return best; };
-		std::function<void()> wheel_confirm = [&]() { int c = wheel_choice(); wheel = false; if (c < 0 || !s.support) return;
-			std::string why = s.support->call(c, wheel_pick.gx, wheel_pick.gy, wheel_pick.ground); cmd.say(why.empty() ? std::string(Support::title(c)) + " called" : why); };
+		auto wheel_choice = [&]() -> int { return wh.choice(); };
+		auto wheel_do = [&](const WheelItem& it, bool shift) {
+			const auto& T = tech::terran(); xy at{(int)wheel_pick.gx, (int)wheel_pick.gy};
+			switch (it.action) {
+				case kWSupport: if (s.support) { std::string why = s.support->call(it.arg, wheel_pick.gx, wheel_pick.gy, wheel_pick.ground); cmd.say(why.empty() ? std::string(Support::title(it.arg)) + " called" : why); } break;
+				case kWSquad: if (s.squads) { int q = it.arg / 8, o = it.arg % 8; if ((o == Squads::kAttack || o == Squads::kMove) && !wheel_pick.ground) { cmd.say("Aim at the floor to give that order"); break; }
+					s.squads->order(q, (Squads::Order)o, at); cmd.say(std::string(Squads::name(q)) + ": " + Squads::order_name(o)); } break;
+				case kWJoin: join_squad = it.arg; cmd.say(std::string("New units join ") + Squads::name(it.arg)); break;
+				case kWProduce: if (s.director) { const auto& item = T[(size_t)it.arg]; s.director->add(item.name, wh.count, shift, join_squad);
+					cmd.say(nice_name(item.name) + " x" + std::to_string(wh.count) + (shift ? " (maintain)" : "") + " for " + Squads::name(join_squad)); } break;
+				case kWRemoveLast: if (s.director && !s.director->entries().empty()) { s.director->remove(s.director->entries().size() - 1); cmd.say("Last production entry removed"); } break;
+				case kWResearch: if (s.director) { const auto& item = T[(size_t)it.arg]; int lvl = item.kind == tech::Kind::upgrade ? s.game->st().upgrade_levels[s.game->owner()][(UpgradeTypes)item.id] + 1 : 1;
+					s.director->add(item.name, lvl); cmd.say(nice_name(item.name) + (item.kind == tech::Kind::upgrade ? " level " + std::to_string(lvl) : std::string())); } break;
+				case kWBuild: placing = (UnitTypes)it.arg; cmd.say("Place it with LMB at the crosshair, RMB cancels"); break;
+				case kWExpand: if (s.director) { s.director->expand(); cmd.say("Expanding to the nearest free base"); } break;
+			}
+		};
+		std::function<void()> wheel_confirm = [&]() { bool shift = SDL_GetModState() & KMOD_SHIFT; if (const WheelItem* it = wh.confirm()) wheel_do(*it, shift); };
+		// Build: where the footprint goes (top-left tile under the crosshair) and whether the player can build there.
+		auto placement = [&](xy_t<size_t>& tile) -> bool { if (placing == UnitTypes::None || !pick.ground || !s.game) return false; Game& G = *s.game;
+			const unit_type_t* ut = G.fn().get_unit_type(placing); tile = {(size_t)std::max(0, (int)(pick.gx - ut->placement_size.x / 2 + 16) / 32), (size_t)std::max(0, (int)(pick.gy - ut->placement_size.y / 2 + 16) / 32)};
+			xy c{(int)tile.x * 32 + ut->placement_size.x / 2, (int)tile.y * 32 + ut->placement_size.y / 2}; unit_t* scv = nullptr;
+			for (unit_t& u : G.st().player_units[G.owner()]) if (u.unit_type->id == UnitTypes::Terran_SCV && !G.fn().unit_dying(&u) && (!scv || std::hypot(u.sprite->position.x - c.x, u.sprite->position.y - c.y) < std::hypot(scv->sprite->position.x - c.x, scv->sprite->position.y - c.y))) scv = &u;
+			return scv && G.fn().can_place_building(scv, G.owner(), ut, c, false, false); };
+		bool help = false, show_objectives = true; int objectives_seen = -1; std::string compass_mark; // H: the controls overlay; O: the mission's objectives panel; the cardinal mark at the compass's centre (tests)
 		Feedback fx; const unit_t* last_tgt = nullptr; // tracers, impact puffs, hit marker, damage direction, low HP (fp_feedback.h); the last target aimed at
 		// Multiplayer: commanding the base (free camera, game-mode controls) instead of playing the hero; when to say that
 		// this game waits for the other player's; the hero last followed (a respawned hero is a new unit).
@@ -602,7 +658,7 @@ int main(int argc, char** argv) {
 		};
 
 		if (a.topdown) { if (s.fps) set_commander(true); else set_topdown(true); }
-		SelfTest st; bool director_test = a.selftest_input && s.director && !s.net(), live_test = a.selftest_input && s.live() && !s.fps && !s.inspecting && !s.director, fps_test = a.selftest_input && s.fps && !s.net() && !s.mission, mission_test = a.selftest_input && s.mission != nullptr, net_test = a.selftest_input && s.net(), watch_test = a.selftest_input && s.watch;
+		SelfTest st; bool director_test = a.selftest_input && s.director && !s.net() && !s.skirmish, live_test = a.selftest_input && s.live() && !s.fps && !s.inspecting && !s.director, fps_test = a.selftest_input && s.fps && !s.net() && !s.mission && !s.skirmish, skirmish_test = a.selftest_input && s.skirmish, mission_test = a.selftest_input && s.mission != nullptr, net_test = a.selftest_input && s.net(), watch_test = a.selftest_input && s.watch;
 		bool inspect_test = a.selftest_input && s.inspecting;
 
 		// ---- scripted selftest plans ----
@@ -765,6 +821,46 @@ int main(int argc, char** argv) {
 				st.check(bwgame::format("the director built a Barracks and trained two Marines (%d) by %d:%02d", n, s.frame() / 24 / 60, s.frame() / 24 % 60).c_str(), n >= 2 && s.director->entries().empty()); });
 			K(22.1, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
+		if (skirmish_test) { // skirmish: hero and base; the wheel's rings (Squads, Produce, Build, Expand), a placement, a squad order
+			auto K = [&](double t, const char* w, std::function<void()> f) { st.plan.push_back({t, w, f}); };
+			auto mv = [](double deg) { const double PI = 3.14159265358979323846; push_motion((int)std::lround(std::cos(deg * PI / 180) * 60), (int)std::lround(std::sin(deg * PI / 180) * 60)); };
+			auto Cdown = [] { push_key(SDL_KEYDOWN, SDL_SCANCODE_C, SDLK_c); }; auto Cup = [] { push_key(SDL_KEYUP, SDL_SCANCODE_C, SDLK_c); };
+			K(0.5, "check start", [&] { int cc = 0, scv = 0; for (unit_t& u : G().st().player_units[G().owner()]) { cc += u.unit_type->id == UnitTypes::Terran_Command_Center; scv += u.unit_type->id == UnitTypes::Terran_SCV; }
+				st.check(bwgame::format("skirmish: your hero (camera on it), a Command Center (%d), SCVs (%d), the director and squads running", cc, scv).c_str(), F_().alive() && v.follow == F_().player() && cc == 1 && scv >= 4 && s.director && s.squads);
+				if (unit_t* h = F_().player()) { G().fn().u_set_status_flag(h, unit_t::status_flag_invincible, true); // out onto open ground, away from the base's buildings
+					xy c = G().start_location(G().owner()); const double PI = 3.14159265358979323846;
+					for (int k = 0; k < 16; ++k) { xy p{c.x + (int)(std::cos(k * PI / 8) * 360), c.y + (int)(std::sin(k * PI / 8) * 360)};
+						if (p.x > 64 && p.y > 64 && p.x < (int)G().st().game->map_width - 64 && p.y < (int)G().st().game->map_height - 64 && G().fn().is_walkable(p) && G().fn().is_reachable(c, p)) { F_().place(p.x, p.y); break; } } }
+				v.cam.pitch = -a.rh * 0.3; });
+			// Squads > Alpha > New units join Alpha
+			K(0.7, "C", [&] { Cdown(); }); K(0.8, "to Squads", [&] { mv(Wheel::angle(0, 5)); });
+			K(0.9, "open Squads", [&] { push_button(SDL_BUTTON_LEFT); }); K(1.0, "to Alpha", [&] { st.check("LMB on Squads opens its ring", wh.open && wh.depth() == 2 && wh.ring().label == "Squads"); mv(Wheel::angle(1, 3)); });
+			K(1.1, "open Alpha", [&] { push_button(SDL_BUTTON_LEFT); }); K(1.2, "to join", [&] { st.check("then Alpha's ring", wh.depth() == 3 && wh.ring().label == "Alpha"); mv(Wheel::angle(5, 6)); });
+			K(1.3, "C up", [&] { Cup(); }); K(1.4, "check join", [&] { st.check("\"New units join Alpha\": the next production goes to Alpha", !wh.open && join_squad == Squads::kAlpha); });
+			// Produce > Marine x6
+			K(1.5, "C", [&] { Cdown(); }); K(1.6, "to Produce", [&] { mv(Wheel::angle(1, 5)); });
+			K(1.7, "open Produce", [&] { push_button(SDL_BUTTON_LEFT); }); K(1.8, "count", [&] { push_wheel(1); push_wheel(1); mv(Wheel::angle(0, 9)); });
+			K(1.9, "C up", [&] { st.check(bwgame::format("Produce: the mouse wheel sets the count (%d)", wh.count).c_str(), wh.count == 6 && wh.choice() == 0); Cup(); });
+			K(2.0, "check entry", [&] { bool ok = s.director && !s.director->entries().empty(); const auto* e = ok ? &s.director->entries().back() : nullptr;
+				st.check("the list ends with Marine x6 for Alpha", e && std::string(e->item->name) == "marine" && e->count == 6 && e->squad == Squads::kAlpha); });
+			// Squads > Alpha > Attack here
+			K(2.1, "C", [&] { Cdown(); }); K(2.2, "to Squads", [&] { mv(Wheel::angle(0, 5)); }); K(2.3, "open", [&] { push_button(SDL_BUTTON_LEFT); });
+			K(2.4, "to Alpha", [&] { mv(Wheel::angle(1, 3)); }); K(2.5, "open", [&] { push_button(SDL_BUTTON_LEFT); }); K(2.6, "to attack", [&] { mv(Wheel::angle(0, 6)); });
+			K(2.7, "C up", [&] { st.check(bwgame::format("the crosshair was on the floor when the wheel opened (%.0f,%.0f)", wheel_pick.gx, wheel_pick.gy).c_str(), wheel_pick.ground); Cup(); });
+			K(2.8, "check attack", [&] { st.check("Squads > Alpha > Attack here: Alpha's order is attack, at the aimed point", s.squads->order_of(Squads::kAlpha) == Squads::kAttack); });
+			// Build > Bunker: the footprint, a valid spot (turning until there is one), LMB
+			K(2.9, "C", [&] { Cdown(); }); K(3.0, "to Build", [&] { mv(Wheel::angle(3, 5)); }); K(3.1, "open", [&] { push_button(SDL_BUTTON_LEFT); });
+			K(3.2, "to Bunker", [&] { mv(Wheel::angle(0, 2)); }); K(3.3, "C up", [&] { Cup(); });
+			K(3.4, "check placing", [&] { st.check("Build > Bunker: placing a Bunker at the crosshair", placing == UnitTypes::Terran_Bunker); });
+			static bool spot = false;
+			for (int i = 0; i < 18; ++i) K(3.45 + i * 0.05, "aim", [&] { xy_t<size_t> t; bool okp = placement(t); if (!spot && okp) spot = true; if (!spot) v.cam.heading = std::fmod(v.cam.heading + 20, 360.0); });
+			K(4.4, "LMB", [&] { st.check("the footprint turns green on a buildable spot", spot); push_button(SDL_BUTTON_LEFT); });
+			K(4.5, "check placed", [&] { st.check(bwgame::format("LMB places it: the director has the placement (%d)", s.director->placements()).c_str(), placing == UnitTypes::None && s.director->placements() == 1); });
+			// Expand
+			K(4.6, "C", [&] { Cdown(); }); K(4.7, "to Expand", [&] { mv(Wheel::angle(4, 5)); }); K(4.8, "C up", [&] { Cup(); });
+			K(4.9, "check expand", [&] { st.check("Expand: the director is expanding", s.director->expanding()); });
+			K(5.0, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
+		}
 		if (mission_test) { // mission plan (the demo mission of tools/parity_maps): hero, message, objectives, timer, the end, restart
 			auto K = [&](double t, const char* w, std::function<void()> f) { st.plan.push_back({t, w, f}); };
 			auto zerglings = [&] { int n = 0; for (unit_t& u : G().st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Zergling && !G().fn().unit_dying(&u)) ++n; return n; };
@@ -791,15 +887,15 @@ int main(int argc, char** argv) {
 				G().st().unit_counts[G().owner()][UnitTypes::Spell_Scanner_Sweep] == 1 && s.support->charges(G().owner(), Support::kScan) == 0); });
 			K(1.4, "C down", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_C, SDLK_c); });
 			static double heading_open = 0;
-			K(1.5, "check wheel", [&] { heading_open = v.cam.heading; st.check("holding C opens the command wheel", wheel); push_motion(-60, 40); });
+			K(1.5, "check wheel", [&] { heading_open = v.cam.heading; st.check("holding C opens the command wheel", wh.open); push_motion(-60, 40); });
 			K(1.6, "C up", [&] { st.check("the mouse picks the entry it points at (down-left: airstrike), the camera holds still", wheel_choice() == Support::kAirstrike && v.cam.heading == heading_open);
 				push_key(SDL_KEYUP, SDL_SCANCODE_C, SDLK_c); });
 			K(1.75, "check airstrike", [&] { st.check(bwgame::format("releasing C calls the airstrike (%d calls in progress, %d airstrikes left)", s.support->in_progress(), s.support->charges(G().owner(), Support::kAirstrike)).c_str(),
-				!wheel && s.support->charges(G().owner(), Support::kAirstrike) == 0 && s.support->in_progress() >= 1); });
+				!wh.open && s.support->charges(G().owner(), Support::kAirstrike) == 0 && s.support->in_progress() >= 1); });
 			K(1.8, "C down again", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_C, SDLK_c); });
 			K(1.9, "toward drop", [&] { push_motion(60, 40); });
-			K(2.0, "RMB", [&] { st.check("down-right picks the supply drop", wheel && wheel_choice() == Support::kDrop); push_button(SDL_BUTTON_RIGHT); });
-			K(2.1, "check cancel", [&] { st.check("RMB closes the wheel without a call (the drop is still there)", !wheel && s.support->charges(G().owner(), Support::kDrop) == 1); push_key(SDL_KEYUP, SDL_SCANCODE_C, SDLK_c); });
+			K(2.0, "RMB", [&] { st.check("down-right picks the supply drop", wh.open && wheel_choice() == Support::kDrop); push_button(SDL_BUTTON_RIGHT); });
+			K(2.1, "check cancel", [&] { st.check("RMB closes the wheel without a call (the drop is still there)", !wh.open && s.support->charges(G().owner(), Support::kDrop) == 1); push_key(SDL_KEYUP, SDL_SCANCODE_C, SDLK_c); });
 			K(2.2, "the Zerglings fall", [&] { for (unit_t& u : G().st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Zergling) G().fn().kill_unit(&u); });
 			K(3.8, "check victory", [&] { st.check(bwgame::format("their deaths fire the victory trigger: MISSION COMPLETE, the game stops (frame %d)", s.frame()).c_str(), s.mission->end() == Mission::End::victory && s.done()); shot("_mission"); });
 			K(3.9, "R", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_R, SDLK_r); });
@@ -943,9 +1039,13 @@ int main(int argc, char** argv) {
 				if (a.selftest_input && ((e.type == SDL_MOUSEMOTION && e.motion.windowID != 0) || ((e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) && e.button.windowID != 0) || (e.type == SDL_MOUSEWHEEL && e.wheel.windowID != 0) || ((e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && e.key.windowID != 0))) continue;
 				const bool input_ok = captured || a.selftest_input;
 				if (e.type == SDL_QUIT) run = false;
-				else if (wheel && e.type == SDL_MOUSEBUTTONDOWN) { if (e.button.button == SDL_BUTTON_LEFT) wheel_confirm(); else if (e.button.button == SDL_BUTTON_RIGHT) { wheel = false; cmd.say("Cancelled"); } }
-				else if (wheel && e.type == SDL_MOUSEMOTION) { wheel_x += e.motion.xrel; wheel_y += e.motion.yrel; } // the wheel takes the mouse, the camera holds still
-				else if (wheel && e.type == SDL_KEYUP && e.key.keysym.sym == SDLK_c) { keys[e.key.keysym.scancode & (SDL_NUM_SCANCODES - 1)] = false; wheel_confirm(); }
+				else if (wh.open && e.type == SDL_MOUSEBUTTONDOWN) { if (e.button.button == SDL_BUTTON_LEFT) wheel_confirm(); else if (e.button.button == SDL_BUTTON_RIGHT) { wh.back(); if (!wh.open) cmd.say("Cancelled"); } }
+				else if (wh.open && e.type == SDL_MOUSEMOTION) { wh.x += e.motion.xrel; wh.y += e.motion.yrel; } // the wheel takes the mouse, the camera holds still
+				else if (wh.open && e.type == SDL_MOUSEWHEEL) { float wy = e.wheel.y ? (float)e.wheel.y : e.wheel.preciseY; if (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) wy = -wy; wh.count = std::max(1, std::min(20, wh.count + (wy > 0 ? 1 : wy < 0 ? -1 : 0))); } // Produce: how many
+				else if (wh.open && e.type == SDL_KEYUP && e.key.keysym.sym == SDLK_c) { keys[e.key.keysym.scancode & (SDL_NUM_SCANCODES - 1)] = false; wheel_confirm(); }
+				else if (placing != UnitTypes::None && e.type == SDL_MOUSEBUTTONDOWN && (e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_RIGHT)) {
+					if (e.button.button == SDL_BUTTON_RIGHT) { placing = UnitTypes::None; cmd.say("Cancelled"); }
+					else { xy_t<size_t> tile; if (placement(tile) && s.director) { s.director->place(placing, tile); cmd.say("Placed: an SCV will build it (after what it needs)"); placing = UnitTypes::None; } else cmd.say("Cannot build there"); } }
 				else if (topdown && (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEWHEEL)) td_mouse(e);
 				else if (e.type == SDL_MOUSEMOTION && input_ok) { v.cam.heading = std::fmod(v.cam.heading + e.motion.xrel * 0.15 * a.sens + 360.0, 360.0); v.cam.pitch = std::max(-kMaxPitch * a.rh, std::min(kMaxPitch * a.rh, v.cam.pitch - e.motion.yrel * 0.8 * a.sens)); }
 				else if (e.type == SDL_MOUSEWHEEL && s.inspecting) { orb_dist = std::max(20.0, std::min(600.0, orb_dist * std::pow(0.88, e.wheel.y))); }
@@ -984,12 +1084,12 @@ int main(int argc, char** argv) {
 						case SDLK_1: if (s.support && !commander) support_key(Support::kScan); else watch_as(1); break;
 						case SDLK_2: if (s.support && !commander) support_key(Support::kDrop); else watch_as(2); break;
 						case SDLK_3: if (s.support && !commander) support_key(Support::kAirstrike); break;
-						case SDLK_c: if (s.support && s.fps && !commander && !topdown && s.fps->alive()) { wheel = true; wheel_x = wheel_y = 0; wheel_pick = pick; firing = false; } break;
+						case SDLK_c: if ((s.support || s.director) && s.fps && !commander && !topdown && s.fps->alive()) { wh.begin(); wheel_pick = pick; firing = false; placing = UnitTypes::None; } break;
 						case SDLK_g: if (s.fps && !commander && s.fps->mission()) { // Stim Packs
 								if (!s.fps->stim_researched()) cmd.say("Stim Packs are not researched");
 								else if (!s.fps->can_stim()) cmd.say("Stim Packs: not enough HP (it costs 10)");
 								else { s.fps->stim(); cmd.say("Stim Packs"); } } break;
-						case SDLK_r: if (s.net()) { cmd.say("No restart in a multiplayer game"); break; } s.open(assets, a); make_td(); if (s.fps && commander) { commander = false; set_topdown(false); } pick = Pick{}; v.follow = nullptr; watch_slot = -1; /* the old game's units are gone: drop pointers into it */ v.spawn(*s.r); begin_game_view(); acc = 0; moving = false; firing = false; last_shots = 0; last_hp = -1; dead_seen = false; flash = 0; fx.reset(); last_tgt = nullptr; objectives_seen = -1; show_objectives = true; break;
+						case SDLK_r: if (s.net()) { cmd.say("No restart in a multiplayer game"); break; } s.open(assets, a); make_td(); if (s.fps && commander) { commander = false; set_topdown(false); } pick = Pick{}; v.follow = nullptr; watch_slot = -1; /* the old game's units are gone: drop pointers into it */ v.spawn(*s.r); begin_game_view(); acc = 0; moving = false; firing = false; last_shots = 0; last_hp = -1; dead_seen = false; flash = 0; fx.reset(); last_tgt = nullptr; objectives_seen = -1; show_objectives = true; build_wheel(); break;
 						case SDLK_F12: if (topdown) save_ppm(bwgame::format("fp_shot_%03d.ppm", shots++), td_fb, td->width(), td->height()); else save_ppm(bwgame::format("fp_shot_%03d.ppm", shots++), fb, a.rw, a.rh); break;
 						case SDLK_m: if (s.models) { // cycle sprites only -> 3D buildings -> 3D buildings and units
 							static const char* names[3] = {"Models: off (sprites only)", "Models: buildings and minerals", "Models: buildings and units (experimental, not animated)"};
@@ -1126,7 +1226,7 @@ int main(int argc, char** argv) {
 				SDL_Color white{255, 255, 255, 255}, yellow{255, 230, 90, 255}, cyan{120, 220, 255, 255}, grey{200, 200, 200, 255}; int pad = 10, lh = hud.line_h(false), sl = hud.line_h(true);
 				if (s.fps && !commander) {
 					Fps& F = *s.fps; int hp = F.player_hp(), mx = std::max(1, F.player_max_hp());
-					if (s.net()) { // hero score (kills : deaths) and the base's economy
+					if (s.net() || s.skirmish) { // hero score (kills : deaths) and the base's economy
 						hud.text_center(dst.x + dst.w / 2, dst.y + pad, bwgame::format("You %d : %d %s", F.kills, F.deaths, s.game->opponent_name().c_str()), yellow);
 						hud.text(dst.x + pad, dst.y + pad, bwgame::format("Minerals %d  Gas %d  Supply %d/%d", s.game->minerals(), s.game->gas(), s.game->supply_used(), s.game->supply_available()), white, true);
 					} else if (s.mission) { // the mission: its timer, messages, objectives, what it could not run
@@ -1180,7 +1280,7 @@ int main(int argc, char** argv) {
 					hud.text(dst.x + pad, dst.y + pad + lh, watch_slot < 0 ? std::string("Seeing all of it") : "Through " + s.name_of(watch_slot) + "'s eyes", cyan, true);
 					if (!s.game->failure().empty()) hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 3, s.game->failure(), SDL_Color{255, 90, 90, 255}, true);
 				} else hud.text(dst.x + pad, dst.y + pad, bwgame::format("Replay  frame %d / %d", s.frame(), s.end_frame()), yellow);
-				if (s.net()) { // the match: its end, the other player's connection, a failure
+				if (s.net() || s.skirmish) { // the match: its end, the other player's connection, a failure
 					Game& G = *s.game; std::string opp = G.opponent_name(), big, line;
 					if (!G.failure().empty()) { big = "GAME STOPPED"; line = G.failure(); }
 					else if (G.won()) big = "VICTORY";
@@ -1206,17 +1306,30 @@ int main(int argc, char** argv) {
 						if (card) { const char* nm = tb == 0 ? "N" : tb == 90 ? "E" : tb == 180 ? "S" : "W"; hud.text_center(x, cy + tick * 2, nm, tb == 0 ? SDL_Color{255, 120, 100, 255} : white, true); if (std::abs(d) <= 7) compass_mark = nm; } }
 					SDL_SetRenderDrawColor(ren, 255, 220, 80, 255); SDL_RenderDrawLine(ren, ccx, cy, ccx, cy + tick * 2 + sl);
 				}
-				if (wheel && s.support) { // the command wheel: support calls around the centre, the one the mouse points at lit
-					const int cx = dst.x + dst.w / 2, cy = dst.y + dst.h / 2, R = dst.h / 6, bwd = dst.w / 7, bh = lh + sl + 8; const double PI = 3.14159265358979323846, at[3] = {-90, 30, 150};
-					int sel = wheel_choice(), me = s.game->owner();
+				if (wh.open) { // the command wheel: the open ring's entries around the centre, the one the mouse points at lit
+					const auto& ring = wh.ring().children; const int n = (int)ring.size(), cx = dst.x + dst.w / 2, cy = dst.y + dst.h / 2, R = dst.h / 5, bwd = dst.w / 8, bh = lh + sl + 8;
+					const double PI = 3.14159265358979323846; int sel = wh.choice(), me = s.game ? s.game->owner() : 0; bool shift = SDL_GetModState() & KMOD_SHIFT;
 					SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-					for (int c = 0; c < Support::kCalls; ++c) { int x = cx + (int)(std::cos(at[c] * PI / 180) * R), y = cy + (int)(std::sin(at[c] * PI / 180) * R);
-						bool ready = s.support->charges(me, c) > 0 && s.support->seconds_left(me, c) == 0;
-						SDL_SetRenderDrawColor(ren, c == sel ? 60 : 15, c == sel ? 90 : 15, c == sel ? 140 : 25, 210); SDL_Rect b{x - bwd / 2, y - bh / 2, bwd, bh}; SDL_RenderFillRect(ren, &b);
-						hud.text_center(x, y - bh / 2 + 4, Support::title(c), ready ? white : grey);
-						int left = s.support->seconds_left(me, c); hud.text_center(x, y - bh / 2 + 4 + lh, bwgame::format("x%d%s", s.support->charges(me, c), left > 0 ? bwgame::format("  %d s", left).c_str() : ""), ready ? yellow : grey, true); }
-					SDL_SetRenderDrawColor(ren, 255, 220, 80, 255); double len = std::hypot(wheel_x, wheel_y), k = len > 1 ? std::min(1.0, R * 0.7 / len) : 0; SDL_RenderDrawLine(ren, cx, cy, cx + (int)(wheel_x * k), cy + (int)(wheel_y * k));
-					hud.text_center(cx, cy + R + bh, wheel_pick.ground ? "release C (or LMB) to call it where you aimed   RMB cancel" : "aim at the floor before opening the wheel", grey, true);
+					for (int i = 0; i < n; ++i) { const WheelItem& it = ring[(size_t)i]; double ang = Wheel::angle(i, n) * PI / 180; int x = cx + (int)(std::cos(ang) * R), y = cy + (int)(std::sin(ang) * R);
+						std::string detail; bool ready = true;
+						if (it.action == kWSupport && s.support) { int left = s.support->seconds_left(me, it.arg); ready = s.support->charges(me, it.arg) > 0 && left == 0; detail = bwgame::format("x%d%s", s.support->charges(me, it.arg), left > 0 ? bwgame::format("  %d s", left).c_str() : ""); }
+						else if (it.action == kWProduce) detail = bwgame::format("x%d%s", wh.count, shift ? " maintain" : "");
+						else if (it.branch()) detail = ">";
+						SDL_SetRenderDrawColor(ren, i == sel ? 60 : 15, i == sel ? 90 : 15, i == sel ? 140 : 25, 210); SDL_Rect b{x - bwd / 2, y - bh / 2, bwd, bh}; SDL_RenderFillRect(ren, &b);
+						hud.text_center(x, y - bh / 2 + 4, it.label, ready ? white : grey, true);
+						if (!detail.empty()) hud.text_center(x, y - bh / 2 + 4 + sl, detail, ready ? yellow : grey, true); }
+					SDL_SetRenderDrawColor(ren, 255, 220, 80, 255); double len = std::hypot(wh.x, wh.y), k = len > 1 ? std::min(1.0, R * 0.7 / len) : 0; SDL_RenderDrawLine(ren, cx, cy, cx + (int)(wh.x * k), cy + (int)(wh.y * k));
+					std::string title = wh.depth() > 1 ? wh.ring().label : std::string("Command wheel");
+					if (s.director && wh.depth() > 1 && wh.ring().label == "Produce") title += std::string("   (wheel: how many, Shift: maintain; for ") + Squads::name(join_squad) + ")";
+					hud.text_center(cx, cy - R - bh, title, yellow, true);
+					hud.text_center(cx, cy + R + bh, wheel_pick.ground ? "release C or LMB: open / do it where you aimed   RMB: back" : "aim at the floor before opening the wheel for orders aimed at a spot", grey, true);
+				}
+				if (placing != UnitTypes::None && s.game && !topdown) { // the footprint at the crosshair: green where it can go, red where not
+					xy_t<size_t> tile; bool ok = placement(tile); const unit_type_t* ut = s.game->fn().get_unit_type(placing);
+					if (pick.ground) { double x0 = tile.x * 32.0, y0 = tile.y * 32.0, x1 = x0 + ut->placement_size.x, y1 = y0 + ut->placement_size.y; double cs[4][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}; int px[4], py[4]; bool all = true;
+						for (int c = 0; c < 4; ++c) { double sx, sy, dd; if (!s.r->project(v.cam, cs[c][0], cs[c][1], 1, sx, sy, dd)) { all = false; break; } px[c] = dst.x + (int)(sx * dst.w / a.rw); py[c] = dst.y + (int)(sy * dst.h / a.rh); }
+						if (all) { SDL_SetRenderDrawColor(ren, ok ? 60 : 230, ok ? 230 : 50, 60, 255); for (int c = 0; c < 4; ++c) for (int o = -1; o <= 1; ++o) SDL_RenderDrawLine(ren, px[c] + o, py[c], px[(c + 1) % 4] + o, py[(c + 1) % 4]); } }
+					hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 2 + lh * 2, std::string("Placing ") + (placing == UnitTypes::Terran_Bunker ? "a Bunker" : "a Missile Turret") + ": LMB place, RMB cancel" + (pick.ground ? "" : "  (aim at the floor)"), white, true);
 				}
 				if (help) { // the controls of this mode, one per line
 					std::vector<std::string> L;

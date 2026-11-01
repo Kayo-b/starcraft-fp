@@ -216,6 +216,7 @@ public:
 		ActionWriter w; w.u8(21).u16(pos.x).u16(pos.y).u16(uid(target)).u16((int)UnitTypes::None).u8((int)o).u8(queue); return command(w);
 	}
 	bool stop() { ActionWriter w; w.u8(26).u8(0); return command(w); }
+	bool hold() { ActionWriter w; w.u8(43).u8(0); return command(w); } // Hold Position, the selection
 	bool train(UnitTypes t) { ActionWriter w; w.u8(31).u16((int)t); return command(w); }
 	bool build(Orders o, UnitTypes t, xy_t<size_t> tile) { ActionWriter w; w.u8(12).u8((int)o).u16((int)tile.x).u16((int)tile.y).u16((int)t); return command(w); }
 	bool research(TechTypes t) { ActionWriter w; w.u8(48).u8((int)t); return command(w); }   // at the selected building
