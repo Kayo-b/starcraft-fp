@@ -134,7 +134,7 @@ change.
 | 1 | `fp-feel` | M7-M9: free movement default, collision with units and buildings, combat feedback, HUD | `done` |
 | 2 | `trigger-engine-core` | the spec-ops subset of trigger conditions and actions; parity harness against 1.16.1 | `done` (1.16.1 runs: `docs/PARITY.md`) |
 | 3 | `spec-ops-support` | `fp:` directives, support calls (charges), hero kit, command wheel (support branch only) | `done` |
-| 4 | `enemy-behavior` | guard, patrol, alert; the first StarEdit mission: spec-ops playable end to end | `todo` |
+| 4 | `enemy-behavior` | guard, patrol, alert; the first full mission (Outpost Raid): spec-ops playable end to end | `done` |
 | 5 | `production-director` | production goals, tech graph, automatic economy, expand order | `todo` |
 | 6 | `squads-and-wheel` | three squads, the full wheel, bunker and turret placement | `todo` |
 | 7 | `mode-multiplayer-fp` | TvT rules, AI opponent through the director: multiplayer playable | `todo` |

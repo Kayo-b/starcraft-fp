@@ -71,7 +71,7 @@ shots, not to the map's other units of its type. The fog of war is on.
   MISSION COMPLETE / MISSION FAILED. Your hero dying fails the mission. R plays it again.
 - **Directives** (`fp:` in a trigger's Comment action; StarEdit and StarCraft ignore comments, so the map stays valid in both):
   run when the trigger runs, for its player. `grant scan|drop|airstrike [N]`, `cooldown CALL SECONDS`, `fire_rate PERCENT`,
-  `range PERCENT`, `damage PERCENT`, `heal`; several per comment, separated by `;` or line breaks (`fp: grant scan 2; cooldown scan 5`).
+  `range PERCENT`, `damage PERCENT`, `heal`, `hunt LOCATION`, `hold LOCATION`; several per comment, separated by `;` or line breaks (`fp: grant scan 2; cooldown scan 5`).
   Unknown ones are reported on the console and skipped.
 - **Support calls** (charges from directives, a cooldown each: scan 10 s, drop 20 s, airstrike 30 s by default): **1** a Comsat scan
   at the crosshair's floor point, **2** a supply drop (a Dropship flies in and heals your ground units within 128 px), **3** an
@@ -79,11 +79,20 @@ shots, not to the map's other units of its type. The fog of war is on.
   invincible, and leave without counting as deaths; kills by them are yours. Every call is a command (recordings, a later co-op).
   **Hold C** for the command wheel: the mouse points at scan (up), drop (down right) or airstrike (down left); release C or LMB to
   call it where you aimed when you opened it, RMB to cancel. The panel at the bottom right lists the charges and cooldowns.
+- **Enemies** (computer players' armed ground units; there is no AI): each keeps a post and stays calm there until it notices you:
+  you are within its sight range and not on higher ground, your shots are within 384 px, or you hit it. Then it alerts its player's
+  units within 320 px (and they theirs), and they attack-move to where you were last seen. After 10 s without contact they walk back to
+  their posts, and patrols resume. The HUD says DETECTED while an enemy has seen, heard or been hit by you in the last 3 s. Directives
+  `fp: hunt LOCATION` (that player's units there always know where you are) and `fp: hold LOCATION` (they never leave their posts).
+- **Bundled missions**: `build/missions DATA_DIR "(2)Bottleneck.scm"` writes `out/missions/fp outpost raid.scm` (sneak onto the
+  ridge, an airstrike there, destroy the Dominion outpost's relay turret, then get to the evac point while the outpost hunts you)
+  and `fp demo mission.scm` (two minutes, two Zerglings). `./run.sh --game "out/missions/fp outpost raid.scm" --mission`. They open
+  in StarEdit too (a starting point for your own); they hold Bottleneck's terrain, so they stay local.
 - **Kit**: **G** uses Stim Packs if your player has researched them (10 HP; shots cool down in half the time and free movement runs
   half again as fast while it lasts). Directives set the hero's fire rate, range and damage, and heal it.
 - **Parity with 1.16.1**: `build/parity_maps DATA_DIR BASE_MAP [OUT_DIR]` writes 16 small self-checking maps on the base map's terrain
-  (Victory when a trigger behaves as our engine says, Defeat on a timeout), plus `fp demo mission.scm`, a two-minute demo (your Marine
-  against two Zerglings). By default they go into the 1.16.1 install's `Maps/fp-parity/`. `fp_trigtest` plays them headless (all
+  (Victory when a trigger behaves as our engine says, Defeat on a timeout). By default they go into the 1.16.1 install's
+  `Maps/fp-parity/`. `fp_trigtest` plays them headless (all
   Victory); playing them in the real game is by hand, see [`docs/PARITY.md`](docs/PARITY.md). They hold Blizzard terrain: local only.
 
 ### Multiplayer 1v1 (`--game MAP --host [PORT]` / `--game MAP --join HOST[:PORT]`)
@@ -226,8 +235,8 @@ Window tests (they open a window briefly): `fp_play ... --selftest-input` for re
 (free movement, the default: W walks the hero, the camera stays on it, releasing W stops it; `--fps-order-move` on both for order
 mode). The FPS self-test also checks the feedback (tracers, puff, kill marker, no marker on misses, the damage mark for a hit from
 behind, the low-HP edges), the minimap's cone, the compass, H and `--fov`. Each writes its
-recording into `replays/`; `--game "out/missions/fp demo mission.scm" --mission --selftest-input` (after `build/parity_maps DATA_DIR MAP
-out/missions`) plays the demo mission: hero, message, objectives, timer, O, the victory trigger, R; `--watch FILE --selftest-input` plays one: the views switch, it plays to its end, every frame as recorded.
+recording into `replays/`; `--game "out/missions/fp demo mission.scm" --mission --selftest-input` (after `build/missions DATA_DIR MAP`) plays the
+demo mission: hero, message, objectives, timer, UNDETECTED/DETECTED, O, G, a scan, the wheel, the victory trigger, R; `--watch FILE --selftest-input` plays one: the views switch, it plays to its end, every frame as recorded.
 Each self-test also goes into the top-down view: in a replay V, scrolling, the wheel, a click following a unit and the minimap; in
 the sandbox a click selecting the Command Center, a box selecting SCVs and RMB sending them; with a hero V (or F in multiplayer) to
 command from above (multiplayer: the other base in the fog shows nothing there either) and back; a recording seen from above.

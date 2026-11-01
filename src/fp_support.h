@@ -49,6 +49,8 @@ public:
 		}
 	}
 	const std::vector<std::string>& reported() const { return reported_; }
+	// Directives of other modules (fp_behavior.h): the player and the lower-case words; -1 not theirs, 0 done, 1 bad location.
+	std::function<int(int, const std::vector<std::string>&)> extra;
 
 	// ---- state (HUD, tests) ----
 	int charges(int slot, int c) const { return slot >= 0 && slot < 8 && c >= 0 && c < kCalls ? charges_[slot][c] : 0; }
@@ -105,7 +107,7 @@ private:
 			if (slot != g_.owner()) return; // the kit is the hero's, and only the local player has one
 			f_.set_kit(w[0] == "fire_rate" ? v : 0, w[0] == "range" ? v : 0, w[0] == "damage" ? v : 0); }
 		else if (w[0] == "heal" && w.size() == 1) f_.heal(slot);
-		else report(d, "unknown directive");
+		else { int r = extra ? extra(slot, w) : -1; if (r < 0) report(d, "unknown directive"); else if (r > 0) report(d, "unknown location"); }
 	}
 
 	// ---- applying a call (both games, in the step) ----

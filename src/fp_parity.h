@@ -105,22 +105,4 @@ inline std::vector<ParityMap> parity_maps(const chk::Scenario& base, int ax, int
 	return out;
 }
 
-// A small playable mission for the window self-test and a first look: your Marine (in "FP Hero") against two Zerglings
-// at B, two minutes on the clock.
-inline chk::Scenario demo_mission(const chk::Scenario& base, int ax, int ay, int bx, int by) {
-	using namespace chk;
-	MissionMap m; m.name = "fp demo mission"; m.description = "Kill the two Zerglings before the timer runs out.";
-	m.players[0] = {kHuman, kTerran, 0}; m.players[7] = {kComputer, kZerg, 1};
-	m.loc("FP Hero", ax - 32, ay - 32, ax + 32, ay + 32);
-	m.units.push_back({0, ax, ay, 0}); m.units.push_back({37, bx - 12, by, 7}); m.units.push_back({37, bx + 12, by, 7});
-	auto& a = m.trigger({0}); a.conditions.push_back({kAlways});
-	a.actions.push_back({kText, 0, m.str("Kill the two Zerglings before the timer runs out.")}); a.actions.push_back({kObjectives, 0, m.str("Kill the two Zerglings")});
-	a.actions.push_back({kSetCountdown, 0, 0, 0, 120, 0, 0, 0, kSetTo});
-	a.actions.push_back({kComment, 0, m.str("fp: grant scan; grant drop; grant airstrike")}); // support (fp_support.h)
-	m.researched.push_back({0, 0}); // Stim Packs
-	auto& b = m.trigger({0}); b.conditions.push_back({kDeaths, 0, 7, 2, 37, kAtLeast}); b.actions.push_back({kText, 0, m.str("Area clear.")}); b.actions.push_back({kVictory});
-	auto& c = m.trigger({0}); c.conditions.push_back({kCountdown, 0, 0, 0, 0, kExactly}); c.conditions.push_back({kElapsed, 0, 0, 5, 0, kAtLeast}); c.actions.push_back({kDefeat});
-	chk::Scenario sc = base; m.write_into(sc); return sc;
-}
-
 } // namespace fp

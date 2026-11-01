@@ -32,7 +32,7 @@ public:
 	// Custom message channels (first byte of a custom command).
 	enum : uint8_t { kChanGame = 1, kChanFps = 2, kChanCmd = 3 };
 	enum : uint8_t { kHello = 1, kHash = 2 };
-	static constexpr int kProtocol = 7;   // bump when commands, the lobby or the simulation-side code change incompatibly
+	static constexpr int kProtocol = 8;   // bump when commands, the lobby or the simulation-side code change incompatibly
 	// Every frame each game sends a hash of its state; the other compares it with its own for that frame (kept for the
 	// last kHashRing frames). OpenBW's own check (sync.h, every 32 frames) drops the connection on a mismatch; this one
 	// comes first and says why.
@@ -104,6 +104,9 @@ public:
 				}
 			}
 			st.lcg_rand_state = seed;
+			// Computer players act through triggers and fp_behavior.h only (OpenBW has no AI): their units idle as a human
+			// player's do (OpenBW stops with an error on the AI's idle order, "ComputerAI", which some unit types use).
+			for (auto& t : const_cast<game_state&>(*st.game).unit_types.vec) t.computer_ai_idle = t.human_ai_idle;
 			capture(3);
 		};
 		if (chk) { std::vector<uint8_t> data(*chk); load.load_map_data(data.data(), data.size(), setup, true); }

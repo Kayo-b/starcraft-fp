@@ -70,6 +70,8 @@ public:
 	std::string location_name(int id) const { return id >= 1 && id <= (int)loc_names_.size() ? loc_names_[id - 1] : std::string(); }
 	int location_id(const std::string& name) const { for (size_t i = 0; i < loc_names_.size(); ++i) if (loc_names_[i] == name) return (int)i + 1; return 0; }
 	std::string string(int id) const { return id >= 1 && id <= (int)strings_.size() ? strings_[id - 1] : std::string(); }
+	// The enemy behaviour's state (fp_behavior.h), hashed with the mission's.
+	std::function<uint32_t()> behavior_hash;
 	// A unit about to be removed by the first-person layer (support units leaving): its going is no death (as Remove Unit).
 	void forget(unit_t* u) { removed_.insert(fn().get_unit_id(u).raw_value); }
 	// Comment actions as they run (change 3's fp: directives): the player whose trigger ran it, and the text.
@@ -352,6 +354,7 @@ private:
 		for (int i = 0; i < 256; ++i) if (switches_[i]) add(i);
 		for (int p = 0; p < 12; ++p) for (int t = 0; t < 228; ++t) { if (deaths_[p][t]) { add(p * 1000 + t); add(deaths_[p][t]); } if (kills_[p][t]) { add(p * 1000 + t + 500); add(kills_[p][t]); } }
 		for (int i = 0; i < 8; ++i) for (auto& rt : running_[i]) { add(rt.flags); add(rt.index); }
+		if (behavior_hash) add(behavior_hash());
 		return v;
 	}
 };

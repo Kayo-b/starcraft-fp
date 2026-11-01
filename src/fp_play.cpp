@@ -54,6 +54,7 @@
 #include "fp_feedback.h"
 #include "fp_mission.h"
 #include "fp_support.h"
+#include "fp_behavior.h"
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include <algorithm>
@@ -95,6 +96,7 @@ struct Session {
 	std::unique_ptr<replay_player> player; std::unique_ptr<Game> game; std::unique_ptr<Fps> fps; std::unique_ptr<Renderer> r; bool replay = true;
 	std::unique_ptr<Mission> mission; // --mission: the map's triggers (fp_mission.h)
 	std::unique_ptr<Support> support; // --mission: fp: directives, support calls, the hero's kit (fp_support.h)
+	std::unique_ptr<Behavior> behavior; // --mission: the computer players' soldiers (fp_behavior.h)
 	bool watch = false; std::unique_ptr<Fps> watched; // --watch: a recorded game and its FPS layer, which nobody plays
 	ModelLibrary* models = nullptr; // 3D models (kept across restarts: loaded models stay cached)
 	int model_mode = Renderer::kModelsBuildings; // kept across restarts; M cycles it
@@ -102,7 +104,7 @@ struct Session {
 	unit_t* inspected() { return inspecting && game ? game->fn().get_unit(inspect_id) : nullptr; }
 	bool eyelevel = true;                         // eye-level sprites when loaded (--eyelevel); kept across restarts, L toggles
 	void open(Assets& assets, const Args& a) {
-		r.reset(); player.reset(); support.reset(); fps.reset(); watched.reset(); mission.reset(); game.reset(); watch = false;
+		r.reset(); player.reset(); behavior.reset(); support.reset(); fps.reset(); watched.reset(); mission.reset(); game.reset(); watch = false;
 		// what playback needs to make the same FPS layer: on, versus, fire rate, range, speed, free movement
 		auto settings = [&](bool versus) { return std::vector<int32_t>{a.fps ? 1 : 0, versus ? 1 : 0, a.fire_rate, a.range_pct, a.speed_pct, a.direct ? 1 : 0}; };
 		if (!a.watch.empty()) {
@@ -129,6 +131,7 @@ struct Session {
 			if (!hero) error("the map gives you no unit to play (an armed ground unit, or one in a location named \"FP Hero\")");
 			fps = std::make_unique<Fps>(*game, 7, a.fire_rate, a.range_pct, a.speed_pct, a.direct); fps->start_mission(hero);
 			support = std::make_unique<Support>(*game, *fps, mission.get());
+			behavior = std::make_unique<Behavior>(*game, *fps, *mission, support.get());
 			if (!a.direct) std::cout << "mission: --fps-order-move plays the hero untuned (its weapon is shared with the map's other units)" << std::endl;
 			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
 			r->set_viewer(game->owner()); // the fog of war: other players' units only where yours see them
@@ -157,7 +160,7 @@ struct Session {
 	bool done() { return (replay && player && player->is_done()) || (watch && game->playback_done()) || (mission && (mission->end() != Mission::End::none || !fps->alive())); }
 	// One frame. Multiplayer: false while the other player has not caught up (or after the games disagreed).
 	bool step() {
-		if (game) { if (!game->step()) return false; if (fps) fps->tick(); if (support) support->tick(); if (watched) watched->tick(); }
+		if (game) { if (!game->step()) return false; if (fps) fps->tick(); if (support) support->tick(); if (behavior) behavior->tick(); if (watched) watched->tick(); }
 		else if (replay) player->next_frame(); else static_cast<game_player&>(*player).next_frame();
 		return true;
 	}
@@ -755,10 +758,14 @@ int main(int argc, char** argv) {
 				st.check(bwgame::format("the countdown timer runs (%d s left)", M.countdown()).c_str(), M.countdown() > 100 && M.countdown() <= 120);
 				int me = G().owner(); st.check(bwgame::format("the mission's fp: directive granted support (scan %d, drop %d, airstrike %d)", s.support->charges(me, 0), s.support->charges(me, 1), s.support->charges(me, 2)).c_str(),
 					s.support->charges(me, 0) == 1 && s.support->charges(me, 1) == 1 && s.support->charges(me, 2) == 1);
-				if (h) G().fn().u_set_status_flag(h, unit_t::status_flag_invincible, true); }); // the Zerglings may not end the test early
+				if (h) G().fn().u_set_status_flag(h, unit_t::status_flag_invincible, true); // the Zerglings may not end the test early
+				st.check("the hero starts unseen: UNDETECTED", s.behavior && !s.behavior->detected()); });
+			K(0.62, "show yourself", [&] { unit_t* z = nullptr; for (unit_t& u : G().st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Zergling) z = &u;
+				if (z) F_().place(z->sprite->position.x - 90, z->sprite->position.y); });
 			K(0.7, "O", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_O, SDLK_o); });
 			K(0.8, "check O", [&] { st.check("O hides the objectives", !show_objectives); push_key(SDL_KEYDOWN, SDL_SCANCODE_O, SDLK_o); });
 			K(0.9, "check O again", [&] { st.check("O shows them again", show_objectives); });
+			K(0.93, "check detected", [&] { st.check("walking up to the Zerglings: DETECTED", s.behavior && s.behavior->detected()); });
 			K(0.95, "G", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_G, SDLK_g); });
 			K(1.05, "check stim", [&] { st.check("G: Stim Packs (researched in the demo mission)", F_().stimmed()); });
 			K(1.1, "look down", [&] { v.cam.pitch = -a.rh * 0.8; }); // negative: down
@@ -1128,6 +1135,7 @@ int main(int argc, char** argv) {
 					SDL_SetRenderDrawColor(ren, 20, 20, 20, 255); SDL_Rect bg{bx - 2, by - 2, bw + 4, bh + 4}; SDL_RenderFillRect(ren, &bg);
 					double f = std::max(0.0, std::min(1.0, (double)hp / mx)); SDL_SetRenderDrawColor(ren, f > 0.5 ? 60 : 220, f > 0.5 ? 200 : f > 0.25 ? 170 : 40, 40, 255); SDL_Rect fg{bx, by, (int)(bw * f), bh}; SDL_RenderFillRect(ren, &fg);
 					hud.text(bx, by - lh, bwgame::format("HP %d / %d", hp, mx), white);
+					if (s.behavior && F.alive()) { bool d = s.behavior->detected(); hud.text(bx, by - lh * 2, d ? "DETECTED" : "UNDETECTED", d ? SDL_Color{255, 80, 70, 255} : grey); }
 					if (!F.alive() && !s.mission) { hud.text(dst.x + dst.w / 2 - 110, dst.y + dst.h / 2 - lh, "YOU DIED", SDL_Color{255, 90, 90, 255}); hud.text(dst.x + dst.w / 2 - 130, dst.y + dst.h / 2 + 4, s.net() ? std::string(bwgame::format("Back in %d s", (F.respawn_in() + 23) / 24)) : std::string("Press R to restart"), white, true); }
 				} else if (s.inspecting) {
 					unit_t* iu = s.inspected(); std::string line = "Inspect: unit gone (R puts it back)";
