@@ -52,7 +52,7 @@ public:
 	// versus: one hero per player, no waves (two-player games; see the header comment).
 	explicit Fps(Game& g, uint32_t seed = 7, int fire_rate_percent = 200, int range_percent = 200, int speed_percent = 90, bool direct = false, bool versus = false)
 		: g_(g), rng_(seed), fire_rate_(std::max(10, fire_rate_percent)), range_pct_(std::max(10, range_percent)),
-		  speed_pct_(std::max(10, speed_percent)), direct_(direct), versus_(versus) {
+		  speed_pct_(std::max(10, speed_percent)), direct_(direct), versus_(versus), top_speed_(kTopSpeed * speed_pct_ / kDefaultSpeedPct) {
 		g_.set_fps_handler([this](int slot, data_loading::data_reader_le& r) { on_message(slot, r); });
 		g_.set_before_step([this] { flush_input(); });
 		g_.set_hash_extra([this] { return hash(); });
@@ -160,12 +160,14 @@ public:
 		if (!direct_ || !p || h.trigger == kTriggerFree || h.was_free || g_.fn().unit_dying(p)) return false;
 		Mover m = h.m; int now = g_.frame(), last = now + (g_.net() ? g_.latency() : 1);
 		int px = m.x, py = m.y;
+		predicting_ = true; view_unit_block_ = false;
 		for (int f = now + 1; f <= last; ++f) {
 			for (const Input& e : pending_) if (e.frame == f) apply(m, e);
 			if (f == g_.command_frame() && want_dir_ != sent_dir_) m.dir = want_dir_; // the input as it is now goes out before the next step
 			px = m.x; py = m.y;
 			move_step(m, p);
 		}
+		predicting_ = false;
 		ahead = std::max(0.0, std::min(1.0, ahead));
 		x = (px + (m.x - px) * ahead) / 256.0; y = (py + (m.y - py) * ahead) / 256.0;
 		return true;
@@ -196,10 +198,16 @@ public:
 			if (e->order_target.unit != p || (e->order_type->id != Orders::AttackUnit && e->order_type->id != Orders::AttackMove)) g_.attack_as(g_.enemy(), e, p); }
 	}
 
-	// Free movement per simulation frame (23.81 per second), in 1/256 px: top speed 192 px/s, acceleration 2000 px/s^2,
-	// friction e^(-8 t) without input, at rest below 2 px/s.
+	// Free movement per simulation frame (23.81 per second), in 1/256 px: top speed 192 px/s at the default --speed 90
+	// (kTopSpeed, scaled in proportion to --speed: top_speed()), acceleration 2000 px/s^2, friction e^(-8 t) without
+	// input, at rest below 2 px/s.
 	static constexpr double kFramesPerSecond = 23.81;
-	static constexpr int kTopSpeed = 2064, kAccel = 903, kFriction = 183, kRest = 22;
+	static constexpr int kTopSpeed = 2064, kAccel = 903, kFriction = 183, kRest = 22, kDefaultSpeedPct = 90;
+	int top_speed() const { return top_speed_; } // 1/256 px per frame
+	// Where a unit (not terrain) stopped a hero: the last simulation frame it did, and whether the last view_position() ran
+	// into one. Units move, so only there can the camera's prediction and the simulation part (tests; not game state).
+	int unit_block_frame(int slot) const { return slot >= 0 && slot < 8 ? unit_block_frame_[slot] : -1000000; }
+	bool view_blocked_by_unit() const { return view_unit_block_; }
 
 private:
 	enum : uint8_t { kMsgTrigger = 1, kMsgMiss = 2, kMsgMove = 3, kMsgGoal = 4, kMsgHalt = 5, kMsgShoot = 6 };
@@ -302,7 +310,7 @@ private:
 		if (push) {
 			m.vx += (int)ax; m.vy += (int)ay;
 			int64_t sp = isqrt((int64_t)m.vx * m.vx + (int64_t)m.vy * m.vy);
-			if (sp > kTopSpeed) { m.vx = (int)((int64_t)m.vx * kTopSpeed / sp); m.vy = (int)((int64_t)m.vy * kTopSpeed / sp); }
+			if (sp > top_speed_) { m.vx = (int)((int64_t)m.vx * top_speed_ / sp); m.vy = (int)((int64_t)m.vy * top_speed_ / sp); }
 		} else {
 			m.vx = m.vx * kFriction / 256; m.vy = m.vy * kFriction / 256;
 			if (std::abs(m.vx) < kRest) m.vx = 0;
@@ -317,10 +325,29 @@ private:
 		int n = (std::max(std::abs(dx), std::abs(dy)) + 1023) / 1024, x0 = x, y0 = y;
 		for (int i = 1; i <= n; ++i) {
 			int nx = x0 + (int)((int64_t)dx * i / n), ny = y0 + (int)((int64_t)dy * i / n);
-			if (!stands(u, nx, ny)) return false;
+			if (!stands(u, nx, ny) || blocked(u, x >> 8, y >> 8, nx >> 8, ny >> 8)) return false;
 			x = nx; y = ny;
 		}
 		return true;
+	}
+	// Whether a step of hero unit u from pixel (ox,oy) to (nx,ny) runs into a unit that blocks it: a building of any owner
+	// (mineral fields and geysers too), or another player's ground unit. Its own player's units, flyers, burrowed units,
+	// units that do not collide (workers carrying resources) and dying ones do not block. A step may go into a blocker's
+	// box only as far as the hero already was in it, so a hero spawned against a unit, or walked into by one, can always
+	// walk out. Simulation state only: both games of a two-player game decide alike.
+	bool blocked(const unit_t* u, int ox, int oy, int nx, int ny) {
+		if (ox == nx && oy == ny) return false;
+		auto box = [&](int x, int y) { return rect{xy{x, y} - u->unit_type->dimensions.from, xy{x, y} + u->unit_type->dimensions.to + xy(1, 1)}; };
+		auto overlap = [](const rect& a, const rect& b) { int64_t w = std::min(a.to.x, b.to.x) - std::max(a.from.x, b.from.x), h = std::min(a.to.y, b.to.y) - std::max(a.from.y, b.from.y); return w > 0 && h > 0 ? w * h : 0; };
+		rect at = box(nx, ny), was = box(ox, oy);
+		for (unit_t* b : g_.fn().find_units(at)) {
+			if (b == u || !b->sprite || g_.fn().unit_dying(b) || g_.fn().u_flying(b) || g_.fn().u_burrowed(b) || g_.fn().u_no_collide(b) || g_.fn().ut_turret(b)) continue;
+			if (!g_.fn().ut_building(b) && !g_.fn().ut_resource(b) && b->owner == u->owner) continue;
+			rect bb = g_.fn().unit_sprite_bounding_box(b);
+			int64_t now = overlap(at, bb);
+			if (now > 0 && now > overlap(was, bb)) { if (predicting_) view_unit_block_ = true; else if (u->owner < 8) unit_block_frame_[u->owner] = g_.frame(); return true; }
+		}
+		return false;
 	}
 	// Whether hero unit u can stand at (x,y) (1/256 px): the corners of a box half its width around the whole pixel are
 	// walkable, and OpenBW keeps the position as it is (map edges).
@@ -410,7 +437,8 @@ private:
 		next_wave_frame_ = g_.frame() + 24 * 8; // next wave only after this one is cleared AND 8 s have passed
 	}
 	static constexpr int kHold = 2; // after the per-frame decrement it is still > 0
-	Game& g_; std::mt19937 rng_; int fire_rate_, range_pct_, speed_pct_; bool direct_, versus_;
+	Game& g_; std::mt19937 rng_; int fire_rate_, range_pct_, speed_pct_; bool direct_, versus_; int top_speed_ = kTopSpeed;
+	bool predicting_ = false, view_unit_block_ = false; std::array<int, 8> unit_block_frame_{-1000000, -1000000, -1000000, -1000000, -1000000, -1000000, -1000000, -1000000};
 	std::array<Hero, 8> heroes_{}; std::vector<int> slots_; std::array<bool, 130> tuned_{};
 	int sent_trigger_ = kTriggerUp; const unit_t* pending_target_ = nullptr; int busy_until_ = 0;
 	int want_dir_ = -1, sent_dir_ = -1; std::vector<Input> pending_; FpsKinds roster_{};

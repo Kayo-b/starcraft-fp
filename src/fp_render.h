@@ -326,6 +326,26 @@ public:
 		return pk;
 	}
 
+	// Where world point (x, y), `above` px over the floor there, appears on the screen (render px), with its depth along
+	// the view; false behind (or right at) the camera. The same view math as the sprites: for overlays (tracers, puffs).
+	bool project(const Camera& cam, double x, double y, double above, double& sx, double& sy, double& depth) const {
+		View v = view(cam); double rx = x - cam.x, ry = y - cam.y;
+		depth = rx * v.dirx + ry * v.diry; if (depth < 4) return false;
+		sx = W_ / 2.0 + (rx * -v.diry + ry * v.dirx) / depth * v.proj;
+		sy = v.horizon + (v.eye_h - terrain_.floor_height(x, y) - above) * v.proj / depth;
+		return true;
+	}
+	// The screen box (render px) of unit u's billboard seen from cam, as render() draws it; false if it is not in front.
+	bool billboard(const Camera& cam, const unit_t* u, int& x0, int& y0, int& x1, int& y1) const {
+		View v = view(cam);
+		for (const Vis& vi : visible(cam, nullptr, v)) {
+			const UnitView& un = units_[vi.idx]; if (un.src != u || un.turret_of >= 0) continue;
+			Draw d = geometry(cam, un, vi.depth, vi.sx, v); if (d.x1 <= d.x0 || d.y1 <= d.y0) return false;
+			x0 = d.x0; y0 = d.y0; x1 = d.x1; y1 = d.y1; return true;
+		}
+		return false;
+	}
+
 private:
 	struct View { double dirx, diry, planex, planey, proj, horizon; double eye_h; }; // eye_h: eye height above level-0 ground (px)
 	struct Vis { double depth, sx; int idx; };
