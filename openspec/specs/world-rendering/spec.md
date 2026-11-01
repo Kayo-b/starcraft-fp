@@ -1,0 +1,159 @@
+# world-rendering Specification
+
+## Purpose
+Draws the StarCraft map as a first-person world rebuilt from the map's own data and HD art: terrain shape and levels,
+cliffs, the map edge, units and buildings, and what the crosshair picks in it.
+
+## Requirements
+
+### Requirement: Terrain walkability matches the simulation
+The world SHALL be a grid of 8 px cells (minitiles) in which a cell is walkable exactly when OpenBW reports its
+centre walkable. Verified by `fp_terraintest` on every map it is given.
+
+#### Scenario: Every cell agrees with OpenBW
+- **WHEN** the terrain model is built for a map
+- **THEN** for every cell, the model's walkability equals OpenBW's walkability at the cell centre (0 differences)
+
+### Requirement: Floor levels match the simulation's ground height
+Each floor cell's level SHALL equal OpenBW's ground height at its centre (low, mid, high). A level is currently 112 px
+tall (`--level-h`). Verified by `fp_terraintest`.
+
+#### Scenario: Levels agree with OpenBW
+- **WHEN** the terrain model is built
+- **THEN** every floor cell's level equals OpenBW's ground height at that point (0 differences)
+
+### Requirement: Ramps are smooth slopes between their two levels
+Ramp cells SHALL have heights between the two levels they join. Floors are one continuous surface interpolated from
+cell corners, with no unramped jumps between levels. Verified by `fp_terraintest`.
+
+#### Scenario: Ramp heights lie between their levels
+- **WHEN** a ramp joins a low and a mid level
+- **THEN** every ramp cell's height lies between the low and the mid level's height
+
+### Requirement: Cliffs and obstacles never sink below the floor beside them
+A cliff cell SHALL be no lower than the top of any floor beside it, and no solid block SHALL sink below an adjacent
+floor. Water, lava and the space platform's void SHALL lie below the non-liquid ground around them. Verified by
+`fp_terraintest`.
+
+#### Scenario: A cliff stands above the plateau it borders
+- **WHEN** a floor cell borders a cliff cell
+- **THEN** the floor is not higher than the cliff's top
+
+#### Scenario: Liquids lie low
+- **WHEN** a water or void cell borders non-liquid ground
+- **THEN** the water or void is lower than that ground
+
+### Requirement: Cliff shape follows the tileset family
+On natural tilesets (Badlands, Jungle, Ash World, Desert, Ice, Twilight) cliffs and obstacles SHALL be draped slopes
+or mounds carrying the map's cliff art. On Space Platform and Installation they SHALL be blocks whose wall stands at
+the walkable edge, with the band below the lip as unwalkable floor at the foot's level. Verified by `fp_terraintest`.
+
+#### Scenario: Draped cliff meets the plateau without a wall
+- **WHEN** a natural-tileset cliff joins its upper level
+- **THEN** there is no step at the top edge and the drop lies below the walkable edge
+
+#### Scenario: Block cliff apron
+- **WHEN** a block cliff's band lies below its lip
+- **THEN** those cells are at the foot's level and no lower floor borders them
+
+### Requirement: Units at a cliff edge can see and be seen across it
+A unit standing at the walkable edge of a higher level SHALL be able to see, and target, a unit on the level below,
+and the other way round. Line of sight is real: a unit far back from the edge is hidden from below. Verified by
+`fp_fpstest` on Bottleneck.
+
+#### Scenario: Looking down from the edge
+- **WHEN** the hero stands at a high platform's edge and an enemy stands in the trench below
+- **THEN** the enemy is drawn and can be targeted
+
+#### Scenario: Looking up at the edge
+- **WHEN** the hero stands on the low ground and an enemy stands at the platform's edge
+- **THEN** the enemy is drawn and can be targeted
+
+### Requirement: The terrain model is deterministic
+Building the terrain model twice from the same map SHALL give identical cells. Verified by `fp_terraintest`.
+
+#### Scenario: Two builds agree
+- **WHEN** the model is built twice for one map
+- **THEN** every cell is identical
+
+### Requirement: The world continues past the map edge
+Beyond the map border the world SHALL continue as a darkened mirror image of the map (currently 96 cells), then a
+plain ground plane in the map's average colour, so nothing near the edge stands against the sky below the horizon.
+Checked by golden views (`tools/golden.sh`); no automated assertion.
+
+#### Scenario: Resources at the edge
+- **WHEN** the camera looks toward the map edge past a mineral field
+- **THEN** ground is drawn behind the mineral field up to the horizon
+
+### Requirement: Buildings and minerals are 3D models where a model exists
+When a models directory is given (`--models`), completed buildings and mineral fields with a model SHALL be drawn as 3D
+models: team colour, depth-tested with sprites and terrain, scaled to cover the unit's footprint. Types without a model
+and unfinished buildings SHALL stay sprites. Checked by golden views and the FPS self-test screenshots.
+
+#### Scenario: A building without a model
+- **WHEN** a Lair (no model in the mod) is in view with models enabled
+- **THEN** it is drawn as its HD sprite
+
+#### Scenario: A building under construction
+- **WHEN** a Barracks is being built
+- **THEN** it is drawn as a sprite until it is complete
+
+### Requirement: Model modes switch while playing
+The M key SHALL cycle three model modes: sprites only, 3D buildings and minerals (the default with `--models`), and 3D
+buildings, minerals and units (`--model-units` starts there; units in their rest pose, turned to their heading).
+The FPS window self-test (`--selftest-input`) checks one step of the cycle.
+
+#### Scenario: Cycling with M
+- **WHEN** the player presses M three times from the default
+- **THEN** the view goes through 3D units, sprites only, and back to 3D buildings
+
+### Requirement: Every unit drawn has HD art
+Every unit SHALL be drawn from the Remastered HD art, including units whose image shares another image's sprite
+file, and never as a flat placeholder box. Verified by `fp_fogtest` and `fp_topdowntest`. Doodad sprites are not
+covered: one Jungle doodad image has no HD art yet (design F3).
+
+#### Scenario: Images that share art
+- **WHEN** a Command Center or a Dark Templar is drawn
+- **THEN** it is drawn with the HD art of the image whose sprite file it shares
+
+### Requirement: Units stand on the floor
+Sprites SHALL stand on their art's ground line on the floor surface beneath them, interpolated between cells, so
+units on ramps and slopes neither float nor sink. Checked by golden views; no automated assertion.
+
+#### Scenario: A unit on a ramp
+- **WHEN** a unit stands halfway up a ramp
+- **THEN** its sprite's ground line is at the ramp surface's height at that point
+
+### Requirement: Looking up and down
+The camera SHALL look up and down by shifting the horizon up to 2.5 render heights (about 64 degrees). Distant
+terrain SHALL fade toward the horizon colour up to the view distance (`--view-dist`). Play check only.
+
+#### Scenario: Steep look down
+- **WHEN** the player moves the mouse fully down
+- **THEN** the view tilts down about 64 degrees and no further
+
+### Requirement: The crosshair picks what is drawn in front
+The unit under the crosshair SHALL be the one nearest the eye at that pixel, sprites and models alike. A model
+behind a sprite SHALL NOT win the pick. The sandbox self-test checks picking the Command Center under the crosshair;
+the model-behind-sprite case is untested.
+
+#### Scenario: Sprite in front of a model
+- **WHEN** a Marine's sprite stands between the camera and a Command Center model
+- **THEN** the crosshair on the Marine picks the Marine
+
+### Requirement: Eye-level sprites
+When an eye-level sprite directory is given (`--eyelevel`), units with an eye-level version SHALL use it unless the
+view looks down steeply. L SHALL switch eye-level sprites on and off, and say so when there are none. Verified by the
+inspect window self-test (`--inspect --selftest-input`).
+
+#### Scenario: Toggling eye-level sprites
+- **WHEN** a Marine with an eye-level version is in view and the player presses L
+- **THEN** the Marine is drawn with the original top-down-angle sprite until L is pressed again
+
+### Requirement: Frame cost is measured
+The single-player autotest (`--autotest`) SHALL report average and maximum render time at the render resolution.
+The time is reported, not enforced; the current reference is about 3-6 ms at 640x400 in the demo replay's base view.
+
+#### Scenario: Autotest timing
+- **WHEN** `fp_play --autotest` runs
+- **THEN** it prints `render ms: avg A max M` for 240 rendered frames

@@ -123,12 +123,12 @@ Status: `todo`, `doing`, `done`.
 StarCraft in first person, two modes on one engine. Multiplayer: you play the hero and command from a first-person
 wheel; a production director builds the tech path the requested units need; three fixed squads. Single player:
 spec-ops missions written with StarCraft's own triggers in StarEdit, extended by `fp:` comment directives; the original
-campaigns later. Decisions: `baseline-specs` design (archived under `openspec/changes/archive/`). Each row is an OpenSpec
+campaigns later. Decisions: `openspec/changes/archive/2026-11-01-baseline-specs/design.md`. Each row is an OpenSpec
 change.
 
 | # | Change | Delivers | Status |
 |---|--------|----------|--------|
-| 0 | `baseline-specs` | specs for what is built; this roadmap; `openspec/config.yaml` constraints | `doing` |
+| 0 | `baseline-specs` | specs for what is built; this roadmap; `openspec/config.yaml` constraints | `done` |
 | 1 | `fp-feel` | M7-M9: free movement default, collision with units and buildings, combat feedback, HUD | `todo` |
 | 2 | `trigger-engine-core` | the spec-ops subset of trigger conditions and actions; parity harness against 1.16.1 | `todo` |
 | 3 | `spec-ops-support` | `fp:` directives, support calls (charges), hero kit, command wheel (support branch only) | `todo` |

@@ -28,7 +28,7 @@
 
 ## 6. Integration
 
-- [ ] 6.1 Commit the change on `fp-specs-baseline` and merge to `main` (no push); verify `git log main` shows the merge, and `make test` still builds (no source touched).
+- [x] 6.1 Commit the change on `fp-specs-baseline` and merge to `main` (no push); verify `git log main` shows the merge, and `make test` still builds (no source touched).
 
 ## Workflow follow-up
 
