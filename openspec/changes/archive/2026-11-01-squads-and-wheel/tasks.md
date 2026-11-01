@@ -19,4 +19,4 @@
 
 - [x] 4.1 README (skirmish, squads, the wheel, placement), `docs/PLAN.md` roadmap row 6; verify the commands shown run.
 - [x] 4.2 `make test`, every window self-test, `--autotest`, golden views; verify all pass and the golden views are unchanged.
-- [ ] 4.3 Commit on `fp-squads`, merge to `main`; verify `git log main`.
+- [x] 4.3 Commit on `fp-squads`, merge to `main`; verify `git log main`.
