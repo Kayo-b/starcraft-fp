@@ -27,7 +27,7 @@ public:
 		std::string status;                       // what it is doing or waiting for (HUD)
 	};
 
-	explicit Director(Game& g) : g_(g), me_(g.owner()) {}
+	explicit Director(Game& g, int player = -1) : g_(g), me_(player < 0 ? g.owner() : player) {} // the player it acts for (default: the local player)
 
 	// ---- the list ----
 	// Adds an entry (unit, research, or upgrade up to level `count`). False if the name is not in the Terran tech table.
@@ -49,6 +49,8 @@ public:
 		return ok;
 	}
 	void remove(size_t i) { if (i < entries_.size()) entries_.erase(entries_.begin() + (long)i); }
+	// Adds an entry at the top of the list: first to be funded.
+	bool add_front(const std::string& name, int count = 1, bool maintain = false, int squad = 2) { if (!add(name, count, maintain, squad)) return false; std::rotate(entries_.begin(), entries_.end() - 1, entries_.end()); return true; }
 	void raise(size_t i) { if (i > 0 && i < entries_.size()) std::swap(entries_[i], entries_[i - 1]); }
 	const std::vector<Entry>& entries() const { return entries_; }
 	// A building the player placed by hand (Bunker, Missile Turret) on `tile` (its top-left): its requirements first, then an
@@ -73,7 +75,7 @@ public:
 		const int now = g_.frame(); if (now % kEvery) return;
 		if (g_.st().players[me_].victory_state != 0) return;
 		minerals_ = g_.st().current_minerals[me_]; gas_ = g_.st().current_gas[me_];
-		issued_ = false; std::vector<unit_t*> sel = g_.selection();
+		issued_ = false; std::vector<unit_t*> sel = g_.selection_of(me_);
 		track(now);
 		workers_to_work(now);
 		bool supply_wait = supply(now); // a Supply Depot due but not affordable yet: the money is kept for it
@@ -88,7 +90,7 @@ public:
 			++i;
 		}
 		for (size_t i = 0; i < entries_.size(); ++i) if (money_block && entries_[i].status.empty()) entries_[i].status = "waiting (an entry above needs the money)";
-		if (issued_ && !sel.empty()) g_.select(sel); // the player's selection back (the hero, typically)
+		if (issued_ && !sel.empty()) g_.select_as(me_, sel); // the player's selection back (the hero, typically)
 	}
 
 private:
@@ -116,7 +118,7 @@ private:
 	int count(UnitTypes t, bool done_only) { int n = 0; for (unit_t& u : mine()) if (u.unit_type->id == t && !fn().unit_dying(&u) && (!done_only || fn().u_completed(&u))) ++n; return n; }
 	bool planned(UnitTypes t) { for (auto& p : plans_) if (p.type == t) return true; return false; }
 	unit_t* main_base() { unit_t* b = nullptr; for (unit_t& u : mine()) if (u.unit_type->id == UnitTypes::Terran_Command_Center && !fn().unit_dying(&u) && (!b || uid(&u) < uid(b))) b = &u; return b; }
-	void order_select(unit_t* u) { g_.select(u); issued_ = true; }
+	void order_select(unit_t* u) { g_.select_as(me_, u); issued_ = true; }
 
 	// ---- bookkeeping ----
 	void track(int now) {
@@ -127,7 +129,7 @@ private:
 			return false; }), plans_.end());
 		for (auto it = busy_.begin(); it != busy_.end();) if (it->second < now) it = busy_.erase(it); else ++it;
 		for (Entry& e : entries_) { e.status.clear(); if (e.item->kind == tech::Kind::unit) for (unit_t& u : mine()) if (same_type(&u, e.item->id) && !e.known.count(uid(&u))) { e.known.insert(uid(&u)); ++e.produced; if (on_produced) on_produced(&u, e.squad); } }
-		if (g_.supply_used() >= g_.supply_available() && g_.supply_available() < 200) blocked_frames_ += kEvery;
+		if (g_.supply_used(me_) >= g_.supply_available(me_) && g_.supply_available(me_) < 200) blocked_frames_ += kEvery;
 		if (unit_t* m = main_base()) { int left = 0; for (unit_t* r : fn().find_units({m->sprite->position - xy(400, 400), m->sprite->position + xy(400, 400)})) if (fn().unit_is_mineral_field(r)) left += r->building.resource.resource_count;
 			if (!main_minerals0_) main_minerals0_ = std::max(1, left); main_minerals_ = left; }
 	}
@@ -141,13 +143,13 @@ private:
 		(void)now;
 		for (unit_t& w : mine()) { if (w.unit_type->id != UnitTypes::Terran_SCV || !completed(&w) || !idle(&w) || taken(&w) || busy_.count(uid(&w))) continue;
 			unit_t* m = nearest_mineral(w.sprite->position); if (!m) continue;
-			order_select(&w); g_.smart_order(m->sprite->position, m); busy_[uid(&w)] = now + 48; }
+			order_select(&w); g_.smart_as(me_, m->sprite->position, m); busy_[uid(&w)] = now + 48; }
 		// Refineries: three workers each
 		for (unit_t& r : mine()) { if (r.unit_type->id != UnitTypes::Terran_Refinery || !completed(&r)) continue;
 			auto& set = gas_workers_[uid(&r)];
 			for (auto it = set.begin(); it != set.end();) { unit_t* w = by_id(*it); if (!w || fn().unit_dying(w)) it = set.erase(it); else ++it; }
 			while (set.size() < 3) { unit_t* best = nullptr; for (unit_t& w : mine()) if (w.unit_type->id == UnitTypes::Terran_SCV && completed(&w) && mining(&w) && !taken(&w) && !in_gas(uid(&w)) && (!best || d2(w.sprite->position, r.sprite->position) < d2(best->sprite->position, r.sprite->position))) best = &w;
-				if (!best) break; order_select(best); g_.smart_order(r.sprite->position, &r); set.insert(uid(best)); busy_[uid(best)] = now + 48; } }
+				if (!best) break; order_select(best); g_.smart_as(me_, r.sprite->position, &r); set.insert(uid(best)); busy_[uid(best)] = now + 48; } }
 	}
 	bool in_gas(uint32_t w) { for (auto& [r, s] : gas_workers_) if (s.count(w)) return true; return false; }
 	int worker_target() {
@@ -160,14 +162,14 @@ private:
 	void train_workers(int now) {
 		int have = count(UnitTypes::Terran_SCV, false), want = worker_target();
 		for (unit_t& cc : mine()) { if (have >= want) break; if (cc.unit_type->id != UnitTypes::Terran_Command_Center || !completed(&cc) || !cc.build_queue.empty() || busy_.count(uid(&cc))) continue;
-			if (minerals_ < 50 || g_.supply_used() + 1 > g_.supply_available()) break;
-			order_select(&cc); g_.train(UnitTypes::Terran_SCV); minerals_ -= 50; busy_[uid(&cc)] = now + 24; ++have; }
+			if (minerals_ < 50 || g_.supply_used(me_) + 1 > g_.supply_available(me_)) break;
+			order_select(&cc); g_.train_as(me_, UnitTypes::Terran_SCV); minerals_ -= 50; busy_[uid(&cc)] = now + 24; ++have; }
 	}
 	bool supply(int now) {
-		int avail = g_.supply_available(), used = g_.supply_used(); if (avail >= 200) return false;
+		int avail = g_.supply_available(me_), used = g_.supply_used(me_); if (avail >= 200) return false;
 		int producers = 0; for (unit_t& u : mine()) if (completed(&u) && (u.unit_type->id == UnitTypes::Terran_Command_Center || u.unit_type->id == UnitTypes::Terran_Barracks || u.unit_type->id == UnitTypes::Terran_Factory || u.unit_type->id == UnitTypes::Terran_Starport)) ++producers;
 		int coming = 8 * (count(UnitTypes::Terran_Supply_Depot, false) - count(UnitTypes::Terran_Supply_Depot, true)); for (auto& p : plans_) if (p.type == UnitTypes::Terran_Supply_Depot) coming += 8;
-		if (avail + coming - used > 4 + 3 * producers) return false; // ahead of need: about a depot's build time of production
+		if (avail + coming - used > 2 + 2 * producers) return false; // ahead of need (a Command Center alone: the first depot at about 6/10)
 		if (minerals_ < 100) return true;
 		build(UnitTypes::Terran_Supply_Depot, now); return false;
 	}
@@ -205,7 +207,7 @@ private:
 		if (t == UnitTypes::Terran_Refinery) return build_refinery(now);
 		unit_t* w = builder(base->sprite->position); if (!w) return false;
 		xy_t<size_t> tile; if (!site(t, w, tile)) return false;
-		order_select(w); g_.build(Orders::PlaceBuilding, t, tile);
+		order_select(w); g_.build_as(me_, Orders::PlaceBuilding, t, tile);
 		plans_.push_back({t, tile, uid(w), now + 20 * 24, false}); placed_.push_back(xy((int)tile.x * 32 + ut->placement_size.x / 2, (int)tile.y * 32 + ut->placement_size.y / 2));
 		minerals_ -= ut->mineral_cost; gas_ -= ut->gas_cost; return true;
 	}
@@ -214,7 +216,7 @@ private:
 		for (unit_t& u : g_.st().player_units[11]) if (u.unit_type->id == UnitTypes::Resource_Vespene_Geyser && d2(u.sprite->position, base->sprite->position) < 480 * 480 && (!geyser || d2(u.sprite->position, base->sprite->position) < d2(geyser->sprite->position, base->sprite->position))) geyser = &u;
 		if (!geyser) return false; unit_t* w = builder(geyser->sprite->position); if (!w) return false;
 		const unit_type_t* ut = type(UnitTypes::Terran_Refinery); xy_t<size_t> tile{(size_t)((geyser->sprite->position.x - ut->placement_size.x / 2) / 32), (size_t)((geyser->sprite->position.y - ut->placement_size.y / 2) / 32)};
-		order_select(w); g_.build(Orders::PlaceBuilding, UnitTypes::Terran_Refinery, tile);
+		order_select(w); g_.build_as(me_, Orders::PlaceBuilding, UnitTypes::Terran_Refinery, tile);
 		plans_.push_back({UnitTypes::Terran_Refinery, tile, uid(w), now + 20 * 24, false}); minerals_ -= ut->mineral_cost; return true;
 	}
 	bool build_addon(UnitTypes addon, UnitTypes parent, int now) {
@@ -222,7 +224,7 @@ private:
 		if (minerals_ < at->mineral_cost || gas_ < at->gas_cost) return false;
 		for (unit_t& p : mine()) { if (p.unit_type->id != parent || !completed(&p) || p.building.addon || !p.build_queue.empty() || busy_.count(uid(&p))) continue;
 			const unit_type_t* pt = p.unit_type; xy_t<size_t> tile{(size_t)((p.sprite->position.x - pt->placement_size.x / 2 + at->addon_position.x / 32 * 32) / 32), (size_t)((p.sprite->position.y - pt->placement_size.y / 2 + at->addon_position.y / 32 * 32) / 32)};
-			order_select(&p); g_.build(Orders::PlaceAddon, addon, tile); busy_[uid(&p)] = now + 24;
+			order_select(&p); g_.build_as(me_, Orders::PlaceAddon, addon, tile); busy_[uid(&p)] = now + 24;
 			plans_.push_back({addon, tile, 0, now + 10 * 24, false}); minerals_ -= at->mineral_cost; gas_ -= at->gas_cost; return true; }
 		return false;
 	}
@@ -264,8 +266,8 @@ private:
 			for (unit_t& p : mine()) { if (p.unit_type->id != it.at || !completed(&p) || (it.addon != UnitTypes::None && !has_addon(&p, it.addon)) || p.build_queue.size() >= 2 || busy_.count(uid(&p)) || fn().unit_is_building_addon(&p)) continue;
 				++idle_producers; if (made >= need) break;
 				if (minerals_ < ut->mineral_cost || gas_ < ut->gas_cost) { e.status = "needs money"; return kNeedMoney; }
-				if (g_.supply_used() + (int)ut->supply_required.integer_part() > g_.supply_available()) { e.status = "needs supply"; return kWait; }
-				order_select(&p); g_.train((UnitTypes)it.id); busy_[uid(&p)] = now + 24; minerals_ -= ut->mineral_cost; gas_ -= ut->gas_cost; ++made; }
+				if (g_.supply_used(me_) + (int)ut->supply_required.integer_part() > g_.supply_available(me_)) { e.status = "needs supply"; return kWait; }
+				order_select(&p); g_.train_as(me_, (UnitTypes)it.id); busy_[uid(&p)] = now + 24; minerals_ -= ut->mineral_cost; gas_ -= ut->gas_cost; ++made; }
 			if (!idle_producers && minerals_ >= 400 && count(it.at, false) < 3 && !planned(it.at)) build(it.at, now); // more production when it cannot keep up
 			e.status = made ? "producing" : "producers busy"; return made ? kProduced : kWait;
 		}
@@ -277,7 +279,7 @@ private:
 			const tech_type_t* tt = fn().get_tech_type((TechTypes)it.id);
 			for (unit_t& u : mine()) { if (u.unit_type->id != it.at || !completed(&u) || u.building.researching_type || u.building.upgrading_type || busy_.count(uid(&u))) continue;
 				if (minerals_ < tt->mineral_cost || gas_ < tt->gas_cost) { e.status = "needs money"; return kNeedMoney; }
-				order_select(&u); g_.research((TechTypes)it.id); busy_[uid(&u)] = now + 24; minerals_ -= tt->mineral_cost; gas_ -= tt->gas_cost; e.status = "researching"; return kProduced; }
+				order_select(&u); g_.research_as(me_, (TechTypes)it.id); busy_[uid(&u)] = now + 24; minerals_ -= tt->mineral_cost; gas_ -= tt->gas_cost; e.status = "researching"; return kProduced; }
 			e.status = "waiting for a free " + nice(it.at); return kWait;
 		}
 		// upgrade, up to level e.count
@@ -291,7 +293,7 @@ private:
 		int mc = gt->mineral_cost_base + gt->mineral_cost_factor * level, gc = gt->gas_cost_base + gt->gas_cost_factor * level;
 		for (unit_t& u : mine()) { if (u.unit_type->id != it.at || !completed(&u) || u.building.researching_type || u.building.upgrading_type || busy_.count(uid(&u))) continue;
 			if (minerals_ < mc || gas_ < gc) { e.status = "needs money"; return kNeedMoney; }
-			order_select(&u); g_.upgrade((UpgradeTypes)it.id); busy_[uid(&u)] = now + 24; minerals_ -= mc; gas_ -= gc; e.status = "upgrading"; return kProduced; }
+			order_select(&u); g_.upgrade_as(me_, (UpgradeTypes)it.id); busy_[uid(&u)] = now + 24; minerals_ -= mc; gas_ -= gc; e.status = "upgrading"; return kProduced; }
 		e.status = "waiting for a free " + nice(it.at); return kWait;
 	}
 	int count_type(int id) { int n = 0; for (unit_t& u : mine()) if (same_type(&u, id) && !fn().unit_dying(&u)) ++n; return n; }
@@ -307,7 +309,7 @@ private:
 			unit_t* w = builder(c);
 			if (!w) { ++i; continue; }
 			if (!fn().can_place_building(w, me_, ut, c, false, false)) { notes.push_back(nice(p.type) + ": that spot is not free any more"); placements_.erase(placements_.begin() + (long)i); continue; }
-			order_select(w); g_.build(Orders::PlaceBuilding, p.type, p.tile); plans_.push_back({p.type, p.tile, uid(w), now + 20 * 24, false}); minerals_ -= ut->mineral_cost;
+			order_select(w); g_.build_as(me_, Orders::PlaceBuilding, p.type, p.tile); plans_.push_back({p.type, p.tile, uid(w), now + 20 * 24, false}); minerals_ -= ut->mineral_cost;
 			placements_.erase(placements_.begin() + (long)i);
 		}
 	}
@@ -334,7 +336,7 @@ private:
 		for (auto& p : plans_) if (p.type == UnitTypes::Terran_Command_Center) { // on its way: build once the site is explored
 			unit_t* w = by_id(p.worker); if (!w) { p.until = 0; return; }
 			xy c{(int)p.tile.x * 32 + 64, (int)p.tile.y * 32 + 48}; size_t ti = (size_t)p.tile.y * g_.st().game->map_tile_width + p.tile.x;
-			if (p.moving && (g_.st().tiles[ti].explored & (1 << me_)) == 0 && minerals_ >= 400) { order_select(w); g_.build(Orders::PlaceBuilding, UnitTypes::Terran_Command_Center, p.tile); p.moving = false; p.until = now + 20 * 24; minerals_ -= 400; }
+			if (p.moving && (g_.st().tiles[ti].explored & (1 << me_)) == 0 && minerals_ >= 400) { order_select(w); g_.build_as(me_, Orders::PlaceBuilding, UnitTypes::Terran_Command_Center, p.tile); p.moving = false; p.until = now + 20 * 24; minerals_ -= 400; }
 			(void)c; return; }
 		for (unit_t& u : mine()) if (u.unit_type->id == UnitTypes::Terran_Command_Center && !fn().u_completed(&u)) { expand_ = false; return; } // it went up
 		unit_t* base = main_base(); if (!base) return; xy best{-1, -1};
@@ -343,7 +345,7 @@ private:
 		if (best.x < 0) { expand_ = false; return; }
 		unit_t* w = builder(best); if (!w) return;
 		const unit_type_t* cc = type(UnitTypes::Terran_Command_Center); xy_t<size_t> tile{(size_t)((best.x - cc->placement_size.x / 2) / 32), (size_t)((best.y - cc->placement_size.y / 2) / 32)};
-		order_select(w); g_.order(Orders::Move, best, nullptr); plans_.push_back({UnitTypes::Terran_Command_Center, tile, uid(w), now + 90 * 24, true});
+		order_select(w); g_.order_as(me_, Orders::Move, best, nullptr); plans_.push_back({UnitTypes::Terran_Command_Center, tile, uid(w), now + 90 * 24, true});
 	}
 };
 

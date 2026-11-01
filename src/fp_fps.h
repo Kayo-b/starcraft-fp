@@ -90,6 +90,8 @@ public:
 		return true;
 	}
 	bool mission() const { return mission_; }
+	// Single player (fp_ai.h): player `slot`'s hero fights like any StarCraft unit (no trigger to hold), driven by OpenBW.
+	void set_free(int slot) { if (slot >= 0 && slot < 8) heroes_[slot].trigger = kTriggerFree; }
 	// The mission hero's kit (fp_support.h directives): fire rate, range and damage in percent of its weapon's data, for its
 	// own shots; heal to full. Simulation-side: called from a trigger's directives, in both games alike.
 	void set_kit(int fire_rate, int range, int damage) { if (fire_rate > 0) fire_rate_ = std::max(10, std::min(1000, fire_rate)); if (range > 0) range_pct_ = std::max(10, std::min(1000, range)); if (damage > 0) damage_pct_ = std::max(10, std::min(1000, damage)); }

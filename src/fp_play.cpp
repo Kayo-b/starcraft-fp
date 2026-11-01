@@ -58,6 +58,7 @@
 #include "fp_director.h"
 #include "fp_squads.h"
 #include "fp_wheel.h"
+#include "fp_ai.h"
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include <algorithm>
@@ -77,13 +78,14 @@ using Clock = std::chrono::steady_clock;
 
 
 struct Args {
-	std::string data, input, game_map, screenshot, weapons, models, eyelevel; bool replay = true, topdown = false, autotest = false, fullscreen = false, no_capture = false, selftest_input = false, fps = false, mission = false, director = false, skirmish = false, direct = true, order_move = false, no_vsync = false, model_units = false, inspect = false; int fire_rate = 200, range_pct = 200, speed_pct = 90, inspect_type = 0;
+	std::string data, input, game_map, screenshot, weapons, models, eyelevel; bool replay = true, topdown = false, autotest = false, fullscreen = false, no_capture = false, selftest_input = false, fps = false, mission = false, director = false, no_director = false, skirmish = false, direct = true, order_move = false, no_vsync = false, model_units = false, inspect = false; int fire_rate = 200, range_pct = 200, speed_pct = 90, inspect_type = 0;
 	int rw = 640, rh = 400, ww = 1280, wh = 800, start_frame = 0; double speed = 1.0, sens = 1.0; // sens: mouse turn/look rate (--sens)
 	race_t race = race_t::terran, enemy = race_t::protoss;
 	RenderParams rp;
 	bool net = false; NetOptions netopt; // --host / --join
 	std::string record, watch; bool no_record = false; // --record FILE / --no-record, --watch FILE
 	std::string produce; // --produce LIST: the production director's list (fp_director.h)
+	std::string ai_level = "normal"; // --ai easy|normal|hard: the skirmish AI (fp_ai.h)
 };
 // A two-player game's recording: replays/<date>_<time>_<you>-vs-<them>.fpr in the working directory.
 static std::string recording_name(const std::string& me, const std::string& them) {
@@ -104,6 +106,8 @@ struct Session {
 	std::unique_ptr<Director> director; // --director: the production director (fp_director.h)
 	std::unique_ptr<Squads> squads;     // with the director and a hero: the three squads (fp_squads.h)
 	bool skirmish = false;              // --skirmish: your hero and base against the other base, single player
+	std::unique_ptr<Ai> ai;             // --skirmish: the other side (fp_ai.h)
+	std::string note;                   // a line for the HUD's first seconds (the director is Terran only)
 	bool watch = false; std::unique_ptr<Fps> watched; // --watch: a recorded game and its FPS layer, which nobody plays
 	ModelLibrary* models = nullptr; // 3D models (kept across restarts: loaded models stay cached)
 	int model_mode = Renderer::kModelsBuildings; // kept across restarts; M cycles it
@@ -111,7 +115,7 @@ struct Session {
 	unit_t* inspected() { return inspecting && game ? game->fn().get_unit(inspect_id) : nullptr; }
 	bool eyelevel = true;                         // eye-level sprites when loaded (--eyelevel); kept across restarts, L toggles
 	void open(Assets& assets, const Args& a) {
-		r.reset(); player.reset(); squads.reset(); director.reset(); behavior.reset(); support.reset(); fps.reset(); watched.reset(); mission.reset(); game.reset(); watch = false; skirmish = false;
+		r.reset(); player.reset(); ai.reset(); squads.reset(); director.reset(); behavior.reset(); support.reset(); fps.reset(); watched.reset(); mission.reset(); game.reset(); watch = false; skirmish = false;
 		// what playback needs to make the same FPS layer: on, versus, fire rate, range, speed, free movement
 		auto settings = [&](bool versus) { return std::vector<int32_t>{a.fps ? 1 : 0, versus ? 1 : 0, a.fire_rate, a.range_pct, a.speed_pct, a.direct ? 1 : 0}; };
 		if (!a.watch.empty()) {
@@ -143,9 +147,10 @@ struct Session {
 			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
 			r->set_viewer(game->owner()); // the fog of war: other players' units only where yours see them
 		} else if (!a.game_map.empty() && a.skirmish) { // a melee base and a hero each, as in multiplayer, single player
-			replay = false; skirmish = true; game = std::make_unique<Game>(); game->open(a.data, a.game_map, a.race, a.enemy, 1, false);
+			replay = false; skirmish = true; game = std::make_unique<Game>(); game->open(a.data, a.game_map, a.race, race_t::terran, 1, false); // the AI plays Terran (its director's tech table)
 			fps = std::make_unique<Fps>(*game, 7, a.fire_rate, a.range_pct, a.speed_pct, a.direct, true);
 			if (!fps->start()) error("the map has no room for the heroes at the start locations");
+			ai = std::make_unique<Ai>(*game, *fps, game->enemy(), Ai::level(a.ai_level));
 			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
 			r->set_viewer(game->owner());
 		} else if (!a.game_map.empty()) {
@@ -164,10 +169,12 @@ struct Session {
 			r = std::make_unique<Renderer>(player->st(), player->funcs(), assets, a.rw, a.rh, a.rp);
 			for (int i = 0; i < a.start_frame && !done(); ++i) step();
 		}
-		if (a.director && game && !watch) { // the production director acts for this player (fp_director.h)
+		note.clear();
+		if (a.director && game && !watch && game->st().players[game->owner()].race != race_t::terran) { // the director plans Terran only
+			note = "The production director is Terran only: command your base from above (F)"; std::cout << "director: Terran only; your base is yours to command from above (F)" << std::endl; }
+		else if (a.director && game && !watch) { // the production director acts for this player (fp_director.h)
 			director = std::make_unique<Director>(*game); std::string bad;
 			if (!a.produce.empty() && !director->add_list(a.produce, bad)) std::cerr << "--produce: not in the Terran tech table: " << bad << "\n";
-			if (game->st().players[game->owner()].race != race_t::terran) std::cout << "director: Terran only for now; it will do nothing useful for this race" << std::endl;
 			if (fps) { squads = std::make_unique<Squads>(*game, fps.get()); director->on_produced = [this](unit_t* u, int sq) { squads->join(u, sq); }; } }
 		if (models) { r->set_models(models); r->set_model_mode(model_mode); }
 		r->set_eyelevel(eyelevel);
@@ -178,7 +185,7 @@ struct Session {
 	bool done() { return (replay && player && player->is_done()) || (watch && game->playback_done()) || (mission && (mission->end() != Mission::End::none || !fps->alive())); }
 	// One frame. Multiplayer: false while the other player has not caught up (or after the games disagreed).
 	bool step() {
-		if (game) { if (!game->step()) return false; if (fps) fps->tick(); if (support) support->tick(); if (behavior) behavior->tick(); if (director) director->tick(); if (squads) squads->tick(); if (watched) watched->tick(); }
+		if (game) { if (!game->step()) return false; if (fps) fps->tick(); if (support) support->tick(); if (behavior) behavior->tick(); if (director) director->tick(); if (squads) squads->tick(); if (ai) ai->tick(); if (watched) watched->tick(); }
 		else if (replay) player->next_frame(); else static_cast<game_player&>(*player).next_frame();
 		return true;
 	}
@@ -401,6 +408,8 @@ int main(int argc, char** argv) {
 		else if (k == "--fps") a.fps = true;
 		else if (k == "--mission") { a.mission = true; a.fps = true; }
 		else if (k == "--director") a.director = true;
+		else if (k == "--no-director") a.no_director = true;
+		else if (k == "--ai") a.ai_level = next();
 		else if (k == "--skirmish") { a.skirmish = true; a.director = true; }
 		else if (k == "--produce") { a.director = true; a.produce = next(); }
 		else if (k == "--fire-rate") a.fire_rate = atoi(next());
@@ -445,6 +454,9 @@ int main(int argc, char** argv) {
 	}
 	if (!a.watch.empty() && (a.net || a.autotest || a.fps || !a.input.empty())) die("--watch plays a recording: no --host/--join, --fps, --replay/--map or --autotest with it (--game MAP only names where the map is)");
 	if (a.fps && a.game_map.empty()) die("--fps needs --game MAP");
+	if (a.ai_level != "easy" && a.ai_level != "normal" && a.ai_level != "hard") die("--ai: easy, normal or hard");
+	if (a.net && !a.no_director) a.director = true; // multiplayer: each player commands through the director, squads and wheel
+	if (a.no_director) a.director = false;
 	if (a.skirmish && (a.game_map.empty() || a.net || a.mission || a.inspect || !a.watch.empty() || a.fps)) die("--skirmish: --game MAP, single player (your hero and base against the other base)");
 	if (a.director && (a.game_map.empty() || a.mission || a.inspect || !a.watch.empty() || (a.fps && !a.net))) die("--director / --produce: in the sandbox (--game MAP) or a multiplayer game");
 	if (a.mission && (a.net || a.inspect || !a.watch.empty() || !a.record.empty())) die("--mission is single player (no --host/--join, --inspect, --watch or --record with it)");
@@ -467,7 +479,7 @@ int main(int argc, char** argv) {
 		a.fps = true; a.speed = 1.0; a.netopt.wait_seconds = a.netopt.host ? 0 : 60; // the host waits for a player; a joiner retries for a minute
 		if (a.netopt.name == "player") if (const char* u = getenv("USER")) if (*u) a.netopt.name = u;
 	}
-	if (a.data.empty() || (a.input.empty() && a.game_map.empty() && a.watch.empty())) die("usage: fp_play --data DIR (--replay FILE | --game MAP [--race R] [--enemy R] [(--host [PORT] [--latency N|auto] | --join HOST[:PORT]) [--name NAME] [--no-record]] [--record FILE.fpr] [--fps [--weapons MOD_DIR] [--fps-order-move] [--fire-rate N] [--range N] [--speed N]] | --game MAP --mission (a Use Map Settings map: its triggers, you as one hero) | --game MAP --skirmish (your hero and base, the director, squads and the command wheel) | --game MAP [--director] [--produce LIST] | --game MAP --inspect [--inspect-unit ID] | --map FILE | --watch FILE.fpr [--game MAP]) [--res WxH] [--window WxH] [--sim-speed X] [--start-frame N] [--fullscreen] [--no-capture] [--no-vsync] [--view-dist PX] [--eye PX] [--level-h PX] [--fov DEG] [--sens X] [--models DIR [--model-units]] [--eyelevel DIR] [--topdown] [--selftest-input] [--autotest [--screenshot F.ppm]]");
+	if (a.data.empty() || (a.input.empty() && a.game_map.empty() && a.watch.empty())) die("usage: fp_play --data DIR (--replay FILE | --game MAP [--race R] [--enemy R] [(--host [PORT] [--latency N|auto] | --join HOST[:PORT]) [--name NAME] [--no-record]] [--record FILE.fpr] [--fps [--weapons MOD_DIR] [--fps-order-move] [--fire-rate N] [--range N] [--speed N]] | --game MAP --mission (a Use Map Settings map: its triggers, you as one hero) | --game MAP --skirmish [--ai easy|normal|hard] (your hero and base against the AI) | --game MAP [--director] [--produce LIST] | --game MAP --inspect [--inspect-unit ID] | --map FILE | --watch FILE.fpr [--game MAP]) [--res WxH] [--window WxH] [--sim-speed X] [--start-frame N] [--fullscreen] [--no-capture] [--no-vsync] [--view-dist PX] [--eye PX] [--level-h PX] [--fov DEG] [--sens X] [--models DIR [--model-units]] [--eyelevel DIR] [--topdown] [--selftest-input] [--autotest [--screenshot F.ppm]]");
 	try {
 		Assets assets(a.data);
 		if (!a.eyelevel.empty()) assets.set_eyelevel_dir(a.eyelevel);
@@ -858,7 +870,9 @@ int main(int argc, char** argv) {
 			K(4.5, "check placed", [&] { st.check(bwgame::format("LMB places it: the director has the placement (%d)", s.director->placements()).c_str(), placing == UnitTypes::None && s.director->placements() == 1); });
 			// Expand
 			K(4.6, "C", [&] { Cdown(); }); K(4.7, "to Expand", [&] { mv(Wheel::angle(4, 5)); }); K(4.8, "C up", [&] { Cup(); });
-			K(4.9, "check expand", [&] { st.check("Expand: the director is expanding", s.director->expanding()); });
+			K(4.9, "check expand", [&] { st.check("Expand: the director is expanding", s.director->expanding());
+				int me = G().enemy(), queued = 0, scv = G().st().unit_counts[me][UnitTypes::Terran_SCV]; for (unit_t& u : G().st().player_units[me]) if (u.unit_type->id == UnitTypes::Terran_Command_Center) queued += (int)u.build_queue.size();
+				st.check(bwgame::format("the AI plays the other side: its list (%d entries), SCVs in training (%d) or trained (%d)", (int)s.ai->director().entries().size(), queued, scv).c_str(), s.ai && !s.ai->director().entries().empty() && (queued > 0 || scv > 4)); });
 			K(5.0, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
 		if (mission_test) { // mission plan (the demo mission of tools/parity_maps): hero, message, objectives, timer, the end, restart
@@ -981,7 +995,8 @@ int main(int argc, char** argv) {
 				st.check(bwgame::format("the latency is the host's pick from the round trip (%d frames; round trip %.2f ms over %d pings%s)", s.game->latency(), n.lobby_rtt_ms(), n.lobby_samples(), a.netopt.host ? "" : ", received from the host").c_str(),
 					a.netopt.host ? (a.netopt.latency > 0 ? s.game->latency() == a.netopt.latency : n.lobby_samples() >= Net::kPingSamples && s.game->latency() == pick_latency(n.lobby_rtt_ms())) : n.latency_from_host());
 				st.check(bwgame::format("the round trip is measured during the game (%.1f ms, shown on the HUD)", s.game->rtt_ms()).c_str(), s.game->rtt_ms() > 0); });
-			K(2.6, "check hero", [&] { st.check("your hero is in the game and the camera is on it", s.fps->alive() && v.follow == s.fps->player()); });
+			K(2.6, "check hero", [&] { st.check("your hero is in the game and the camera is on it", s.fps->alive() && v.follow == s.fps->player());
+				if (!a.no_director) st.check("you command through the production director and squads (on by default in a multiplayer game)", s.director && s.squads); });
 			K(2.7, "check fog", [&] { int seen = 0; for (auto& u : s.r->units()) if (u.owner == s.game->enemy()) ++seen;
 				st.check("the other player's base, far away in the fog, is not drawn (" + std::to_string(seen) + " of their units drawn)", seen == 0); });
 			K(2.75, "check terrain fog", [&] { xy mine = s.game->start_location(s.game->owner()), theirs = s.game->start_location(s.game->enemy());
@@ -1352,6 +1367,7 @@ int main(int argc, char** argv) {
 						std::string line = bwgame::format("%d. %s x%d%s", (int)i + 1, n.c_str(), e.count, e.maintain ? " (maintain)" : e.item->kind == tech::Kind::unit ? bwgame::format(" (%d/%d)", std::min(e.produced, e.count), e.count).c_str() : "");
 						hud.text(dst.x + dst.w - pad, py + sl * (int)(i + 1), line + (e.status.empty() ? "" : "   " + e.status), white, true, true); }
 					if (D.main_minerals_left() < 0.25 && !D.expanding()) hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 4, "Main base minerals running low: time to expand", yellow, true); }
+				if (!s.note.empty() && s.frame() < 15 * 24) hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 4 + lh, s.note, yellow, true);
 				if (cmd.msg_t > 0) hud.text(dst.x + dst.w / 2 - 150, dst.y + dst.h - pad - lh * 4 - sl, cmd.msg, cyan);
 				hud.text(dst.x + dst.w - pad, dst.y + pad, s.net() ? std::string(bwgame::format("%.0f fps  latency %d", fps, s.game->latency())) + (s.game->rtt_ms() > 0 ? bwgame::format("  ping %.0f ms", s.game->rtt_ms()).c_str() : "") : std::string(bwgame::format("%.0f fps  x%.3g%s%s", fps, speed, paused ? "  PAUSED" : "", s.done() ? "  END" : "")), grey, true, true);
 				if (topdown) hud.text(dst.x + dst.w - pad, dst.y + dst.h - pad - sl, std::string(s.live() ? "LMB select (drag: box)  RMB order  T worker  Y combat  B supply at the mouse  X stop  E into the unit" : s.watch ? "LMB follow a unit  1 / 2 a player's eyes  0 all  P pause  =/- speed" : "LMB follow a unit  TAB next  F free  P pause  =/- speed  R restart")

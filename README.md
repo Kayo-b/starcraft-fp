@@ -14,7 +14,7 @@ Status: **prototype v0.4**. First-person view over OpenBW state with Remastered 
     ./run.sh --fps                    # FPS wave mode on GAME_MAP, free movement: walk and shoot at the same time
     ./run.sh --fps --fps-order-move   # FPS wave mode with StarCraft move orders instead (the hero stands still to shoot)
     ./run.sh --game MAP --mission     # a Use Map Settings map played in first person: its triggers, you as one hero
-    ./run.sh --game MAP --skirmish    # your hero and base: the production director, three squads and the command wheel
+    ./run.sh --game MAP --skirmish    # your hero and base against the AI: the production director, three squads, the command wheel
     ./run.sh --game MAP               # live RTS-style sandbox: possess a unit, give orders
     ./run.sh --host / --join HOST     # 1v1 over the network: a hero and a base each (see Multiplayer below)
     ./run.sh --inspect                # one Marine standing on GAME_MAP, the camera circling it (--inspect-unit ID: another unit)
@@ -109,8 +109,11 @@ through your own commands, so it works in a multiplayer game too, and puts your 
 lists the entries and what each is doing. In the sandbox: `./run.sh --game "(2)Bottleneck" --produce siege_tank:2,siege_mode`.
 
 ### Skirmish, squads and the command wheel (`--game MAP --skirmish`)
-Your hero next to a melee base (Command Center, four SCVs), with the production director running for you, as in a multiplayer game (the
-other base gets an AI in the next step). You play the hero; **hold C** for the command wheel, aim with the crosshair before opening it:
+Your hero next to a melee base (Command Center, four SCVs), with the production director running for you, as in a multiplayer game,
+against the AI (`src/fp_ai.h`, Terran): its own director and squads, a build that grows in steps (Marines; at 3 minutes an Academy, Stim
+Packs, Medics and Firebats; at 7 Siege Tanks and Siege Mode; at 9 upgrades), attack waves on your base once its Alpha squad is big enough,
+and its hero going with them. `--ai easy|normal|hard`: the first wave no earlier than 8 / 6 / 4 minutes, then every 4 / 3 / 2, of 6 / 8 / 12
+units. You play the hero; **hold C** for the command wheel, aim with the crosshair before opening it:
 - **Squads**: Escort (follows you), Alpha and Bravo (attack here, move here, hold, follow me, defend the base; Bravo starts defending the
   base), and "new units join ..." for each. Units made for the list join the squad that was chosen; other combat units join Bravo. Orders
   go out as your own commands, to every member in selections of up to 12.
@@ -130,6 +133,9 @@ picks the latency from it (localhost and LAN: 2 frames, 83 ms; a 100 ms round tr
     ./run.sh --host                   # wait for the other player on port 6112 (GAME_MAP, or --game MAP; --race R)
     ./run.sh --join 192.168.1.20      # on the other computer: the same map file, --fire-rate/--range/--speed/--fps-move-shoot
 
+- **Commanding** (on by default; `--no-director` turns it off): each player has the production director, the three squads and the
+  command wheel (hold C), as in a skirmish. The director is Terran only: Terran is the default race, and a player of another race plays
+  without it (their base is theirs to command from above, F).
 - **Hero view** (the start): the FPS controls (WASD order-driven movement, hold LMB to fire, RMB move/attack at the crosshair).
   A dead hero comes back at its start location after 10 s. The top line counts hero kills : deaths.
 - **Free movement** (`--fps-move-shoot`, both players): walk and shoot at once. Walking input and shots are commands like any other,
@@ -253,6 +259,7 @@ round trip and both games, paced as the window paces them, keeping up with the c
 the latency table and the waiting indicator's timing; every game recorded and played back, the full game, the one a player leaves and
 free movement, plus a single-player FPS game, each frame's state as recorded; built with AddressSanitizer), `fp_trigtest` (mission scenarios
 built over the map load raw and as .scm, mission setup, the hero, per-hero tuning, unsupported triggers, all parity maps Victory, determinism),
+`fp_aitest` (the skirmish AI: its build by 10 minutes, a wave at your base, your selection untouched, two runs equal, difficulty),
 `fp_dirtest` (the tech table against OpenBW, the economy, a tech path from a bare base, placement, list order, maintain, expansion, the
 selection put back), `fp_assettest` (PNG/OGG decode vs independent values, mixer).
 Window tests (they open a window briefly): `fp_play ... --selftest-input` for replay, `--game MAP` and `--game MAP --fps --weapons MOD_DIR`
