@@ -1,0 +1,30 @@
+# Spec Delta
+
+## Purpose
+
+Missions that come with the project, defined in code over a stock map's terrain and written out as `.scm` files, so
+there is something to play and a reference for authors writing their own in StarEdit.
+
+## ADDED Requirements
+
+### Requirement: Writing the missions
+`build/missions DATA_DIR BASE_MAP [OUT_DIR]` SHALL write "fp outpost raid.scm" and "fp demo mission.scm" (default
+`out/missions/`), built on the base map's terrain (Bottleneck). The files open in StarEdit and StarCraft 1.16.1, and they
+hold Blizzard terrain, so they stay local. Verified by `fp_trigtest` (both load and play).
+
+#### Scenario: Write
+- **WHEN** `build/missions` runs with the stock Bottleneck
+- **THEN** both files exist and load as missions
+
+### Requirement: Outpost Raid
+The mission SHALL play as: insertion on the plains (a Marine with Stim Packs and one scan), the ridge on the plateau
+(an airstrike granted), the outpost's relay turret destroyed (a drop granted, the hero healed, the outpost hunting it),
+then the evac point for Victory. The hero's death fails it. Verified by `fp_trigtest` (a scripted playthrough).
+
+#### Scenario: Played through
+- **WHEN** the hero reaches the ridge, the turret is destroyed, and the hero reaches the evac point
+- **THEN** each step's message appears, the airstrike and the drop are granted, and the mission ends in Victory
+
+#### Scenario: Evac too early
+- **WHEN** the hero reaches the evac point before the turret is destroyed
+- **THEN** the mission goes on

@@ -7,6 +7,8 @@
 #include "fp_mission.h"
 #include "fp_parity.h"
 #include "fp_support.h"
+#include "fp_behavior.h"
+#include "fp_missions.h"
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
@@ -173,6 +175,97 @@ int main(int argc, char** argv) {
 		  check(o.drop && o.drop_gone, "a supply drop heals the hero, and the Dropship leaves without counting as a unit or a death");
 		  check(o.strike && o.strike_gone, "an airstrike's Wraiths kill the Zerglings (kills for the player) and leave without a trace");
 		  check(!ha.empty() && ha == hb, bwgame::format("two runs with the same calls agree on all %d frames", (int)ha.size()).c_str()); }
+		// 8. Enemy behaviour (fp_behavior.h): posts, sight, hearing, the alarm, losing contact, patrols, hunt and hold.
+		{ MapProbe probe(data_dir, base_map);
+		  int hx = ax, hy = ay; xy from{ax, ay};
+		  int cx = ax - 640, cy = ay; bool okc = probe.snap(cx, cy, 64, from, [&](int x, int y) { return probe.height(x, y) == probe.height(ax, ay) && std::hypot(x - ax, y - ay) > 500; });
+		  int dx = cx - 900, dy = cy; bool okd = probe.snap(dx, dy, 32, from, [&](int x, int y) { return std::hypot(x - cx, y - cy) > 800; });
+		  int sx = cx + 200, sy = cy; bool oks = probe.snap(sx, sy, 16, from, [&](int x, int y) { double d = std::hypot(x - cx, y - cy); return d > 150 && d < 200 && probe.height(x, y) == probe.height(cx, cy); });
+		  check(okc && okd && oks, bwgame::format("behaviour spots: squad (%d,%d), far post (%d,%d), seen from (%d,%d)", cx, cy, dx, dy, sx, sy).c_str());
+		  struct BRun { Run r; std::unique_ptr<Fps> f; std::unique_ptr<Support> sup; std::unique_ptr<Behavior> b; void step(int n, std::vector<uint32_t>* h = nullptr) { for (int i = 0; i < n; ++i) { r.g->step(); f->tick(); sup->tick(); b->tick(); if (h) h->push_back(r.g->state_hash()); } } };
+		  auto make = [&](const std::function<void(chk::MissionMap&)>& extra) {
+			chk::MissionMap m; m.players[0] = {kHuman, kTerran, 0}; m.players[7] = {kComputer, kTerran, 1};
+			m.loc("FP Hero", hx - 24, hy - 24, hx + 24, hy + 24); m.loc("Squad", cx - 80, cy - 80, cx + 80, cy + 80); m.loc("Far", dx - 64, dy - 64, dx + 64, dy + 64);
+			m.units.push_back({Marine, hx, hy, 0});
+			for (int i = 0; i < 4; ++i) m.units.push_back({Marine, cx + (i % 2) * 30 - 15, cy + (i / 2) * 30 - 15, 7});
+			m.units.push_back({Marine, dx - 15, dy, 7}); m.units.push_back({Marine, dx + 15, dy, 7});
+			if (extra) extra(m);
+			Scenario sc = base; m.write_into(sc); BRun b{open_run(sc)}; b.f = std::make_unique<Fps>(*b.r.g, 7, 200, 200, 90, true); unit_t* h = mission_hero(*b.r.g, *b.r.m); b.f->start_mission(h);
+			b.r.g->fn().u_set_status_flag(h, unit_t::status_flag_invincible, true);
+			b.sup = std::make_unique<Support>(*b.r.g, *b.f, b.r.m.get()); b.b = std::make_unique<Behavior>(*b.r.g, *b.f, *b.r.m, b.sup.get()); return b; };
+		  auto near_xy = [](unit_t* u, int x, int y, int r) { return u && std::hypot(u->sprite->position.x - x, u->sprite->position.y - y) <= r; };
+		  auto group = [&](BRun& b, int x, int y, int r) { std::vector<unit_t*> v; for (unit_t& u : b.r.g->st().player_units[7]) if (!b.r.g->fn().unit_dying(&u) && near_xy(&u, x, y, r)) v.push_back(&u); return v; };
+		  { BRun b = make(nullptr); auto sq = group(b, cx, cy, 80), far = group(b, dx, dy, 64); b.step(30 * 24);
+			bool calm = sq.size() == 4; for (unit_t* u : sq) calm = calm && b.b->state(u) == Behavior::kCalm && near_xy(u, b.b->post(u).x, b.b->post(u).y, 32);
+			check(calm, "a squad the hero stays away from stays calm at its posts for 30 s");
+			b.f->place(sx, sy); b.step(12); int alert = 0; for (unit_t* u : sq) alert += b.b->state(u) == Behavior::kAlert; int far_alert = 0; for (unit_t* u : far) far_alert += b.b->state(u) == Behavior::kAlert;
+			check(alert == 4 && far_alert == 0 && b.b->detected(), bwgame::format("seen within sight range: the whole squad is alert (%d of 4), the far post stays calm (%d alert), the hero is DETECTED", alert, far_alert).c_str());
+			b.f->place(hx, hy); b.step(36 * 24); int home = 0; for (unit_t* u : sq) home += b.b->state(u) == Behavior::kCalm && near_xy(u, b.b->post(u).x, b.b->post(u).y, 40);
+			check(home == 4 && !b.b->detected(), bwgame::format("contact lost: they search, walk back and are calm at their posts again (%d of 4), UNDETECTED", home).c_str()); }
+		  { // heard: the hero 300 px from the squad, out of its sight, shoots a Zergling on its far side
+			int zx = cx + 420, zy = cy; BRun b = make([&](chk::MissionMap& m) { m.units.push_back({Zergling, zx, zy, 7}); });
+			int px = cx + 300, py = cy; probe.snap(px, py, 8, from); b.f->place(px, py); b.step(24); auto sq = group(b, cx, cy, 80);
+			int before = 0; for (unit_t* u : sq) before += b.b->state(u) == Behavior::kAlert;
+			unit_t* z = nullptr; for (unit_t& u : b.r.g->st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Zergling) z = &u;
+			if (z) b.f->fire(z); b.step(12); int after = 0; for (unit_t* u : sq) after += b.b->state(u) == Behavior::kAlert;
+			check(z && before == 0 && after == 4, bwgame::format("heard: the hero's shot 300 px away alerts the squad (%d alert before, %d after)", before, after).c_str()); }
+		  { // from below: a Marine below a plateau's edge does not see the hero on top, within sight range
+			int lx = -1, ly = -1, ux = -1, uy = -1;
+			for (int y = 64; y < 4032 && lx < 0; y += 32) for (int x = 64; x < 4032 && lx < 0; x += 32) {
+				if (!probe.open(x, y, 16) || probe.height(x, y) == 0) continue;
+				for (int k = 0; k < 8 && lx < 0; ++k) { int qx = x + (int)(std::cos(k * 0.785) * 160), qy = y + (int)(std::sin(k * 0.785) * 160);
+					if (qx > 0 && qy > 0 && qx < 4096 && qy < 4096 && probe.open(qx, qy, 16) && probe.height(qx, qy) < probe.height(x, y)) { ux = x; uy = y; lx = qx; ly = qy; } } }
+			BRun b = make([&](chk::MissionMap& m) { if (lx >= 0) m.units.push_back({Marine, lx, ly, 7}); }); b.f->place(ux, uy); b.step(48);
+			unit_t* low = nullptr; for (unit_t& u : b.r.g->st().player_units[7]) if (near_xy(&u, lx, ly, 24)) low = &u;
+			check(lx >= 0 && low && b.b->state(low) == Behavior::kCalm, bwgame::format("from below: a Marine 160 px below the hero's plateau (%d,%d -> %d,%d) does not see it", lx, ly, ux, uy).c_str()); }
+		  { // hold, hunt, an unknown location, and a patrol that resumes
+			BRun b = make([&](chk::MissionMap& m) { auto& t = m.trigger({7}); t.conditions.push_back({kAlways});
+				t.actions.push_back({kComment, 0, m.str("fp: hold Squad; hunt Far; hunt Nowhere")}); });
+			b.step(12); auto sq = group(b, cx, cy, 80), far = group(b, dx, dy, 64);
+			double d0 = 0; for (unit_t* u : far) d0 += std::hypot(u->sprite->position.x - hx, u->sprite->position.y - hy);
+			b.f->place(sx, sy); b.step(10 * 24); bool held = sq.size() == 4; for (unit_t* u : sq) held = held && near_xy(u, b.b->post(u).x, b.b->post(u).y, 16);
+			double d1 = 0; bool hunting = far.size() == 2; for (unit_t* u : far) { hunting = hunting && b.b->hunting(u); d1 += std::hypot(u->sprite->position.x - sx, u->sprite->position.y - sy); }
+			std::string rep; for (auto& x : b.sup->reported()) rep += x;
+			check(held, "fp: hold: the squad stays at its posts while the hero stands in its sight");
+			check(hunting && d1 < d0 * 0.6, bwgame::format("fp: hunt: the far post heads for the hero (%.0f px away in total, from %.0f)", d1, d0).c_str());
+			check(rep.find("hunt nowhere") != std::string::npos && rep.find("unknown location") != std::string::npos, "an unknown location is reported: " + rep); }
+		  { BRun b = make([&](chk::MissionMap& m) { int A2 = m.loc("Pa", cx - 40, cy - 40, cx + 40, cy + 40), B2 = m.loc("Pb", cx + 260, cy - 40, cx + 340, cy + 40);
+				auto& t = m.trigger({7}); t.conditions.push_back({kAlways}); t.actions.push_back({kOrder, A2, 0, 0, 0, kCurrentPlayer, B2, Marine, kPatrolOrder}); });
+			b.step(12); auto sq = group(b, cx, cy, 80); unit_t* u0 = sq.empty() ? nullptr : sq[0];
+			b.f->place(sx, sy); b.step(12); bool was_alert = u0 && b.b->state(u0) == Behavior::kAlert; b.f->place(hx, hy); b.step(40 * 24);
+			check(u0 && was_alert && b.b->state(u0) == Behavior::kCalm && u0->order_type->id == Orders::Patrol, "a patrol alerted and calmed down patrols again"); }
+		  { std::vector<uint32_t> h1, h2; for (auto* h : {&h1, &h2}) { BRun b = make(nullptr); b.step(48, h); b.f->place(sx, sy); b.step(24 * 24, h); b.f->place(hx, hy); b.step(12 * 24, h); }
+			check(!h1.empty() && h1 == h2, bwgame::format("two runs of the same behaviour agree on all %d frames", (int)h1.size()).c_str()); } }
+
+		// 9. Outpost Raid: written, loaded, played through by script.
+		{ chk::Scenario sc; std::string why; bool built = outpost_raid(data_dir, base_map, sc, why);
+		  check(built, "Outpost Raid builds over the base map" + (why.empty() ? std::string() : ": " + why));
+		  if (built) {
+			auto play_outpost = [&](bool die) {
+				Run r = open_run(sc); Fps f(*r.g, 7, 200, 200, 90, true); unit_t* h = mission_hero(*r.g, *r.m); f.start_mission(h);
+				Support sup(*r.g, f, r.m.get()); Behavior beh(*r.g, f, *r.m, &sup); r.g->fn().u_set_status_flag(h, unit_t::status_flag_invincible, true);
+				auto step = [&](int n) { for (int i = 0; i < n && r.m->end() == Mission::End::none && f.alive(); ++i) { r.g->step(); f.tick(); sup.tick(); beh.tick(); } };
+				auto said = [&](const char* t) { for (auto& m : r.m->messages()) if (m.text.find(t) != std::string::npos) return true; return false; };
+				auto loc_centre = [&](const char* n) { int id = r.m->location_id(n); auto& a = r.g->st().locations.at(id - 1).area; return xy{(a.from.x + a.to.x) / 2, (a.from.y + a.to.y) / 2}; };
+				step(4);
+				int marines = r.g->st().unit_counts[7][UnitTypes::Terran_Marine], firebats = r.g->st().unit_counts[7][UnitTypes::Terran_Firebat], turret = r.g->st().unit_counts[7][UnitTypes::Terran_Missile_Turret], depots = r.g->st().unit_counts[7][UnitTypes::Terran_Supply_Depot];
+				if (die) { r.g->fn().u_set_status_flag(h, unit_t::status_flag_invincible, false); r.g->fn().kill_unit(h); step(30);
+					check(!f.alive() && r.m->end() == Mission::End::none, "Outpost Raid: the hero's death ends the mission as a failure (no trigger needed)"); return; }
+				check(marines == 9 && firebats == 2 && turret == 1 && depots == 2 && said("Get up on that ridge") && sup.charges(0, Support::kScan) == 1 && f.stim_researched(),
+				      bwgame::format("Outpost Raid loads: %d Marines, %d Firebats, the relay turret (%d), %d depots; the briefing; a scan; Stim Packs", marines, firebats, turret, depots).c_str());
+				xy evac = loc_centre("Evac"), ridge = loc_centre("Ridge");
+				f.place(evac.x, evac.y); step(4 * 24); check(r.m->end() == Mission::End::none, "Outpost Raid: the evac point before the relay is down does not end the mission");
+				f.place(ridge.x, ridge.y); step(3 * 24); check(said("Good view") && sup.charges(0, Support::kAirstrike) == 1, "Outpost Raid: the ridge grants an airstrike");
+				for (unit_t& u : r.g->st().player_units[7]) if (u.unit_type->id == UnitTypes::Terran_Missile_Turret) r.g->fn().kill_unit(&u);
+				r.g->fn().set_unit_hp(h, fp8::integer(5)); step(3 * 24);
+				int hunters = 0; for (unit_t& u : r.g->st().player_units[7]) hunters += beh.hunting(&u);
+				check(said("Relay's down") && sup.charges(0, Support::kDrop) == 1 && (int)h->hp.integer_part() == (int)h->unit_type->hitpoints.integer_part() && hunters >= 6,
+				      bwgame::format("Outpost Raid: the relay down grants a drop, heals the hero, and the outpost hunts it (%d hunters)", hunters).c_str());
+				f.place(evac.x, evac.y); step(4 * 24);
+				check(r.m->end() == Mission::End::victory && said("Dropship's here"), "Outpost Raid: the evac point after that is Victory");
+			};
+			play_outpost(false); play_outpost(true);
+		  } }
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "TRIGTEST FAILED" : "TRIGTEST PASSED") << "\n";
 	return failures ? 1 : 0;
