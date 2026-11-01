@@ -20,4 +20,4 @@
 
 - [x] 5.1 README (multiplayer and skirmish as played now, the AI), `docs/PLAN.md` (roadmap row 7: multiplayer playable); verify the commands shown run.
 - [x] 5.2 `make test`, every window self-test, `--autotest`, golden views; verify all pass and the golden views are unchanged.
-- [ ] 5.3 Commit on `fp-multiplayer-fp`, merge to `main`; verify `git log main`.
+- [x] 5.3 Commit on `fp-multiplayer-fp`, merge to `main`; verify `git log main`.
