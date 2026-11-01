@@ -24,7 +24,7 @@
 
 - [x] 5.1 README (directives, support, kit, wheel), `docs/PLAN.md` roadmap row 3; verify the README's directive list matches the parser's.
 - [x] 5.2 `make test`, every window self-test, `--autotest`, golden views; verify all pass and golden views are unchanged.
-- [ ] 5.3 Commit on `fp-spec-ops-support`, merge to `main`; verify `git log main`.
+- [x] 5.3 Commit on `fp-spec-ops-support`, merge to `main`; verify `git log main`.
 
 ## Workflow follow-up
 
