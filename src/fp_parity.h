@@ -116,6 +116,8 @@ inline chk::Scenario demo_mission(const chk::Scenario& base, int ax, int ay, int
 	auto& a = m.trigger({0}); a.conditions.push_back({kAlways});
 	a.actions.push_back({kText, 0, m.str("Kill the two Zerglings before the timer runs out.")}); a.actions.push_back({kObjectives, 0, m.str("Kill the two Zerglings")});
 	a.actions.push_back({kSetCountdown, 0, 0, 0, 120, 0, 0, 0, kSetTo});
+	a.actions.push_back({kComment, 0, m.str("fp: grant scan; grant drop; grant airstrike")}); // support (fp_support.h)
+	m.researched.push_back({0, 0}); // Stim Packs
 	auto& b = m.trigger({0}); b.conditions.push_back({kDeaths, 0, 7, 2, 37, kAtLeast}); b.actions.push_back({kText, 0, m.str("Area clear.")}); b.actions.push_back({kVictory});
 	auto& c = m.trigger({0}); c.conditions.push_back({kCountdown, 0, 0, 0, 0, kExactly}); c.conditions.push_back({kElapsed, 0, 0, 5, 0, kAtLeast}); c.actions.push_back({kDefeat});
 	chk::Scenario sc = base; m.write_into(sc); return sc;

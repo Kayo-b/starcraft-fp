@@ -69,6 +69,18 @@ shots, not to the map's other units of its type. The fog of war is on.
   State, scores, ...) is listed on the console when the map loads and skipped; such a condition is false.
 - **HUD**: the mission's messages (8 s each, at most 6), its objectives (top right; O hides and shows them), the countdown timer, and
   MISSION COMPLETE / MISSION FAILED. Your hero dying fails the mission. R plays it again.
+- **Directives** (`fp:` in a trigger's Comment action; StarEdit and StarCraft ignore comments, so the map stays valid in both):
+  run when the trigger runs, for its player. `grant scan|drop|airstrike [N]`, `cooldown CALL SECONDS`, `fire_rate PERCENT`,
+  `range PERCENT`, `damage PERCENT`, `heal`; several per comment, separated by `;` or line breaks (`fp: grant scan 2; cooldown scan 5`).
+  Unknown ones are reported on the console and skipped.
+- **Support calls** (charges from directives, a cooldown each: scan 10 s, drop 20 s, airstrike 30 s by default): **1** a Comsat scan
+  at the crosshair's floor point, **2** a supply drop (a Dropship flies in and heals your ground units within 128 px), **3** an
+  airstrike (three Wraiths fly in, fight the enemies within 320 px of the point for 10 s, and leave). The support units are yours,
+  invincible, and leave without counting as deaths; kills by them are yours. Every call is a command (recordings, a later co-op).
+  **Hold C** for the command wheel: the mouse points at scan (up), drop (down right) or airstrike (down left); release C or LMB to
+  call it where you aimed when you opened it, RMB to cancel. The panel at the bottom right lists the charges and cooldowns.
+- **Kit**: **G** uses Stim Packs if your player has researched them (10 HP; shots cool down in half the time and free movement runs
+  half again as fast while it lasts). Directives set the hero's fire rate, range and damage, and heal it.
 - **Parity with 1.16.1**: `build/parity_maps DATA_DIR BASE_MAP [OUT_DIR]` writes 16 small self-checking maps on the base map's terrain
   (Victory when a trigger behaves as our engine says, Defeat on a timeout), plus `fp demo mission.scm`, a two-minute demo (your Marine
   against two Zerglings). By default they go into the 1.16.1 install's `Maps/fp-parity/`. `fp_trigtest` plays them headless (all

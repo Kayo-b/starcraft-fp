@@ -9,6 +9,7 @@
 #pragma once
 #include "fp_game.h"
 #include <array>
+#include <functional>
 #include <cstdint>
 #include <cstdlib>
 #include <random>
@@ -89,6 +90,23 @@ public:
 		return true;
 	}
 	bool mission() const { return mission_; }
+	// The mission hero's kit (fp_support.h directives): fire rate, range and damage in percent of its weapon's data, for its
+	// own shots; heal to full. Simulation-side: called from a trigger's directives, in both games alike.
+	void set_kit(int fire_rate, int range, int damage) { if (fire_rate > 0) fire_rate_ = std::max(10, std::min(1000, fire_rate)); if (range > 0) range_pct_ = std::max(10, std::min(1000, range)); if (damage > 0) damage_pct_ = std::max(10, std::min(1000, damage)); }
+	int fire_rate() const { return fire_rate_; }
+	int range_percent() const { return range_pct_; }
+	int damage_percent() const { return damage_pct_; }
+	void heal(int slot) { if (unit_t* p = hero(slot)) { g_.fn().set_unit_hp(p, p->unit_type->hitpoints); if (p->unit_type->has_shield) g_.fn().set_unit_shield_points(p, fp8::integer(p->unit_type->shield_points)); } }
+	// Stim Packs (G), StarCraft's own ability on the hero alone: needs the research and more than 10 HP, costs 10 HP, and while
+	// it lasts the hero's shots cool down in half the time and its free-movement top speed is half again. A command.
+	bool can_stim() { unit_t* p = player(); return p && !g_.fn().unit_dying(p) && g_.fn().unit_can_use_tech(p, g_.fn().get_tech_type(TechTypes::Stim_Packs)) && p->hp > fp8::integer(10); }
+	bool stim_researched() { unit_t* p = player(); return p && g_.fn().player_has_researched(p->owner, TechTypes::Stim_Packs); }
+	bool stimmed() { unit_t* p = player(); return p && p->stim_timer > 0; }
+	void stim() { ActionWriter m; m.u8(Game::kChanFps).u8(kMsgStimCall); g_.custom(m); }
+	// fp_support.h: its command kind is handed over here, and its state goes into the FPS layer's hash.
+	enum : uint8_t { kMsgSupportCall = 7, kMsgStimCall = 8 };
+	std::function<void(int, data_loading::data_reader_le&)> on_support;
+	std::function<uint32_t()> support_hash;
 	unit_t* player() { return g_.fn().get_unit(heroes_[g_.owner()].id); }
 	unit_t* opponent() { return versus_ ? g_.fn().get_unit(heroes_[g_.enemy()].id) : nullptr; }
 	unit_t* hero(int slot) { return slot >= 0 && slot < 8 ? g_.fn().get_unit(heroes_[slot].id) : nullptr; } // a player's hero (nullptr: dead, or none)
@@ -251,7 +269,7 @@ private:
 		if (kind == kMsgTrigger) { int m = r.get<uint8_t>(); h.trigger = m <= kTriggerFree ? m : kTriggerUp; }
 		else if (kind == kMsgMiss) { // the out-of-range shot spends the weapon's cooldown like a real one
 			unit_t* p = g_.fn().get_unit(h.id); const weapon_type_t* w = p ? p->unit_type->ground_weapon.operator->() : nullptr;
-			if (p && w && p->ground_weapon_cooldown <= kHold) { p->ground_weapon_cooldown = cooldown_of(w); if (slot == g_.owner()) ++misses; }
+			if (p && w && p->ground_weapon_cooldown <= kHold) { p->ground_weapon_cooldown = cooldown_of(w, p); if (slot == g_.owner()) ++misses; }
 		}
 		else if (kind == kMsgMove || kind == kMsgGoal || kind == kMsgHalt) {
 			Input e{0, kind, 0, 0};
@@ -265,15 +283,23 @@ private:
 			unit_t* p = g_.fn().get_unit(h.id); const weapon_type_t* w = p ? p->unit_type->ground_weapon.operator->() : nullptr;
 			if (!p || !w || h.trigger == kTriggerFree || g_.fn().unit_dying(p) || !targetable(t) || t->owner == slot || t->owner >= 8 || g_.fn().unit_is_undetected(t, slot)) return;
 			if (p->ground_weapon_cooldown > kHold) return;
-			p->ground_weapon_cooldown = cooldown_of(w);
+			p->ground_weapon_cooldown = cooldown_of(w, p);
 			if (!reaches(p, t)) { if (slot == g_.owner()) ++misses; return; }
 			direction_t d = g_.fn().xy_direction(t->sprite->position - p->sprite->position);
 			g_.fn().set_unit_heading(p, d); h.shot_frame = g_.frame();
-			g_.fn().weapon_deal_damage(w, fp8::integer(w->damage_amount), 1, t, d, p, slot);
+			int amount = mission_ && direct_ ? std::max(1, w->damage_amount * damage_pct_ / 100) : w->damage_amount;
+			g_.fn().weapon_deal_damage(w, fp8::integer(amount), 1, t, d, p, slot);
+		}
+		else if (kind == kMsgSupportCall) { if (on_support) on_support(slot, r); }
+		else if (kind == kMsgStimCall) { // as StarCraft's Stim Packs action, on the hero alone
+			unit_t* p = g_.fn().get_unit(h.id);
+			if (!p || g_.fn().unit_dying(p) || !g_.fn().unit_can_use_tech(p, g_.fn().get_tech_type(TechTypes::Stim_Packs)) || p->hp <= fp8::integer(10)) return;
+			g_.fn().unit_deal_damage(p, fp8::integer(10), nullptr, ~0);
+			if (p->stim_timer < 37) { p->stim_timer = 37; g_.fn().update_unit_speed(p); }
 		}
 	}
 	// A mission hero's cooldown is tuned here (its weapon data is shared); elsewhere the data itself was tuned at spawn.
-	int cooldown_of(const weapon_type_t* w) const { return mission_ && direct_ ? std::max(1, w->cooldown * 100 / fire_rate_) : w->cooldown; }
+	int cooldown_of(const weapon_type_t* w, const unit_t* p) const { int c = mission_ && direct_ ? std::max(1, w->cooldown * 100 / fire_rate_) : w->cooldown; return p && p->stim_timer ? std::max(1, c / 2) : c; }
 	bool is_hero(const unit_t* u) const { for (int s : slots_) if (heroes_[s].id.raw_value && g_.fn().get_unit(heroes_[s].id) == u) return true; return false; }
 	// Weapon range check in integers (both games of a two-player game must agree on it).
 	bool reaches(const unit_t* p, const unit_t* t) {
@@ -322,7 +348,8 @@ private:
 		if (push) {
 			m.vx += (int)ax; m.vy += (int)ay;
 			int64_t sp = isqrt((int64_t)m.vx * m.vx + (int64_t)m.vy * m.vy);
-			if (sp > top_speed_) { m.vx = (int)((int64_t)m.vx * top_speed_ / sp); m.vy = (int)((int64_t)m.vy * top_speed_ / sp); }
+			const int top = u && u->stim_timer ? top_speed_ * 3 / 2 : top_speed_; // Stim Packs: half again
+			if (sp > top) { m.vx = (int)((int64_t)m.vx * top / sp); m.vy = (int)((int64_t)m.vy * top / sp); }
 		} else {
 			m.vx = m.vx * kFriction / 256; m.vy = m.vy * kFriction / 256;
 			if (std::abs(m.vx) < kRest) m.vx = 0;
@@ -405,6 +432,8 @@ private:
 		uint32_t v = 2166136261u; auto add = [&](uint32_t x) { v ^= x; v *= 16777619u; };
 		for (int s : slots_) { const Hero& h = heroes_[s]; const Mover& m = h.m;
 			add(h.id.raw_value); add(h.trigger); add(h.respawn_at); add(m.x); add(m.y); add(m.vx); add(m.vy); add(m.dir); add(m.goal); add(m.gx); add(m.gy); add(h.walking); }
+		add(fire_rate_); add(range_pct_); add(damage_pct_);
+		if (support_hash) add(support_hash());
 		return v;
 	}
 	// Two-player game: hold this shot until its command has been applied (single player: applied already).
@@ -449,7 +478,7 @@ private:
 		next_wave_frame_ = g_.frame() + 24 * 8; // next wave only after this one is cleared AND 8 s have passed
 	}
 	static constexpr int kHold = 2; // after the per-frame decrement it is still > 0
-	Game& g_; std::mt19937 rng_; int fire_rate_, range_pct_, speed_pct_; bool direct_, versus_; int top_speed_ = kTopSpeed; bool mission_ = false;
+	Game& g_; std::mt19937 rng_; int fire_rate_, range_pct_, speed_pct_; bool direct_, versus_; int top_speed_ = kTopSpeed; bool mission_ = false; int damage_pct_ = 100;
 	bool predicting_ = false, view_unit_block_ = false; std::array<int, 8> unit_block_frame_{-1000000, -1000000, -1000000, -1000000, -1000000, -1000000, -1000000, -1000000};
 	std::array<Hero, 8> heroes_{}; std::vector<int> slots_; std::array<bool, 130> tuned_{};
 	int sent_trigger_ = kTriggerUp; const unit_t* pending_target_ = nullptr; int busy_until_ = 0;
