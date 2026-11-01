@@ -81,6 +81,14 @@ public:
 		next_wave_frame_ = g_.frame() + 48; // short grace period
 		return true;
 	}
+	// Mission (fp_mission.h): the hero is one of the map's units, adopted rather than spawned; no waves, no respawn. Its
+	// fire rate and range are applied to its own shots (other units share its weapon data, which stays as it is).
+	bool start_mission(unit_t* hero) {
+		if (!hero) return false;
+		mission_ = true; heroes_[g_.owner()].id = g_.fn().get_unit_id(hero); slots_.push_back(g_.owner()); reset_mover(heroes_[g_.owner()], hero); g_.select(hero);
+		return true;
+	}
+	bool mission() const { return mission_; }
 	unit_t* player() { return g_.fn().get_unit(heroes_[g_.owner()].id); }
 	unit_t* opponent() { return versus_ ? g_.fn().get_unit(heroes_[g_.enemy()].id) : nullptr; }
 	unit_t* hero(int slot) { return slot >= 0 && slot < 8 ? g_.fn().get_unit(heroes_[slot].id) : nullptr; } // a player's hero (nullptr: dead, or none)
@@ -93,7 +101,8 @@ public:
 
 	// Weapon range in pixels against ground targets (OpenBW's own value, including upgrades).
 	double range(const unit_t* u) {
-		const weapon_type_t* w = u->unit_type->ground_weapon.operator->(); return w ? g_.fn().weapon_max_range(u, w) : 0;
+		const weapon_type_t* w = u->unit_type->ground_weapon.operator->(); if (!w) return 0;
+		int r = g_.fn().weapon_max_range(u, w); return mission_ && direct_ && is_hero(u) ? (double)((int64_t)r * range_pct_ / 100) : r; // order mode: OpenBW's attack code reads the data, untuned in a mission
 	}
 	// Units we may still target. Callers can hold a pointer from an earlier frame (the crosshair pick is made before the
 	// next simulation step); a unit killed since keeps its slot but loses its sprite, so check at the moment of use.
@@ -188,7 +197,7 @@ public:
 	// Call once per simulation frame after Game::step().
 	void tick() {
 		for (int s : slots_) tick_hero(s);
-		if (versus_) return;
+		if (versus_ || mission_) return;
 		unit_t* p = player(); if (!p) return;
 		// kills: enemies we were tracking that are gone
 		for (size_t i = 0; i < enemy_ids_.size();) { if (!g_.fn().get_unit(enemy_ids_[i])) { ++kills; enemy_ids_.erase(enemy_ids_.begin() + i); } else ++i; }
@@ -242,7 +251,7 @@ private:
 		if (kind == kMsgTrigger) { int m = r.get<uint8_t>(); h.trigger = m <= kTriggerFree ? m : kTriggerUp; }
 		else if (kind == kMsgMiss) { // the out-of-range shot spends the weapon's cooldown like a real one
 			unit_t* p = g_.fn().get_unit(h.id); const weapon_type_t* w = p ? p->unit_type->ground_weapon.operator->() : nullptr;
-			if (p && w && p->ground_weapon_cooldown <= kHold) { p->ground_weapon_cooldown = w->cooldown; if (slot == g_.owner()) ++misses; }
+			if (p && w && p->ground_weapon_cooldown <= kHold) { p->ground_weapon_cooldown = cooldown_of(w); if (slot == g_.owner()) ++misses; }
 		}
 		else if (kind == kMsgMove || kind == kMsgGoal || kind == kMsgHalt) {
 			Input e{0, kind, 0, 0};
@@ -256,13 +265,16 @@ private:
 			unit_t* p = g_.fn().get_unit(h.id); const weapon_type_t* w = p ? p->unit_type->ground_weapon.operator->() : nullptr;
 			if (!p || !w || h.trigger == kTriggerFree || g_.fn().unit_dying(p) || !targetable(t) || t->owner == slot || t->owner >= 8 || g_.fn().unit_is_undetected(t, slot)) return;
 			if (p->ground_weapon_cooldown > kHold) return;
-			p->ground_weapon_cooldown = w->cooldown;
+			p->ground_weapon_cooldown = cooldown_of(w);
 			if (!reaches(p, t)) { if (slot == g_.owner()) ++misses; return; }
 			direction_t d = g_.fn().xy_direction(t->sprite->position - p->sprite->position);
 			g_.fn().set_unit_heading(p, d); h.shot_frame = g_.frame();
 			g_.fn().weapon_deal_damage(w, fp8::integer(w->damage_amount), 1, t, d, p, slot);
 		}
 	}
+	// A mission hero's cooldown is tuned here (its weapon data is shared); elsewhere the data itself was tuned at spawn.
+	int cooldown_of(const weapon_type_t* w) const { return mission_ && direct_ ? std::max(1, w->cooldown * 100 / fire_rate_) : w->cooldown; }
+	bool is_hero(const unit_t* u) const { for (int s : slots_) if (heroes_[s].id.raw_value && g_.fn().get_unit(heroes_[s].id) == u) return true; return false; }
 	// Weapon range check in integers (both games of a two-player game must agree on it).
 	bool reaches(const unit_t* p, const unit_t* t) {
 		int64_t dx = t->sprite->position.x - p->sprite->position.x, dy = t->sprite->position.y - p->sprite->position.y;
@@ -437,7 +449,7 @@ private:
 		next_wave_frame_ = g_.frame() + 24 * 8; // next wave only after this one is cleared AND 8 s have passed
 	}
 	static constexpr int kHold = 2; // after the per-frame decrement it is still > 0
-	Game& g_; std::mt19937 rng_; int fire_rate_, range_pct_, speed_pct_; bool direct_, versus_; int top_speed_ = kTopSpeed;
+	Game& g_; std::mt19937 rng_; int fire_rate_, range_pct_, speed_pct_; bool direct_, versus_; int top_speed_ = kTopSpeed; bool mission_ = false;
 	bool predicting_ = false, view_unit_block_ = false; std::array<int, 8> unit_block_frame_{-1000000, -1000000, -1000000, -1000000, -1000000, -1000000, -1000000, -1000000};
 	std::array<Hero, 8> heroes_{}; std::vector<int> slots_; std::array<bool, 130> tuned_{};
 	int sent_trigger_ = kTriggerUp; const unit_t* pending_target_ = nullptr; int busy_until_ = 0;

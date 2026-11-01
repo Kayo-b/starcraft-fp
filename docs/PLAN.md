@@ -132,7 +132,7 @@ change.
 |---|--------|----------|--------|
 | 0 | `baseline-specs` | specs for what is built; this roadmap; `openspec/config.yaml` constraints | `done` |
 | 1 | `fp-feel` | M7-M9: free movement default, collision with units and buildings, combat feedback, HUD | `done` |
-| 2 | `trigger-engine-core` | the spec-ops subset of trigger conditions and actions; parity harness against 1.16.1 | `todo` |
+| 2 | `trigger-engine-core` | the spec-ops subset of trigger conditions and actions; parity harness against 1.16.1 | `done` (1.16.1 runs: `docs/PARITY.md`) |
 | 3 | `spec-ops-support` | `fp:` directives, support calls (charges), hero kit, command wheel (support branch only) | `todo` |
 | 4 | `enemy-behavior` | guard, patrol, alert; the first StarEdit mission: spec-ops playable end to end | `todo` |
 | 5 | `production-director` | production goals, tech graph, automatic economy, expand order | `todo` |

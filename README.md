@@ -13,6 +13,7 @@ Status: **prototype v0.4**. First-person view over OpenBW state with Remastered 
     ./run.sh                          # watch the bundled demo replay from inside the world (starts at frame 6000)
     ./run.sh --fps                    # FPS wave mode on GAME_MAP, free movement: walk and shoot at the same time
     ./run.sh --fps --fps-order-move   # FPS wave mode with StarCraft move orders instead (the hero stands still to shoot)
+    ./run.sh --game MAP --mission     # a Use Map Settings map played in first person: its triggers, you as one hero
     ./run.sh --game MAP               # live RTS-style sandbox: possess a unit, give orders
     ./run.sh --host / --join HOST     # 1v1 over the network: a hero and a base each (see Multiplayer below)
     ./run.sh --inspect                # one Marine standing on GAME_MAP, the camera circling it (--inspect-unit ID: another unit)
@@ -53,6 +54,25 @@ meanwhile; you can order it around there), F goes back into it.
   width and the mouse rate.
 - **Tuning** (percent of the StarCraft data, 10..1000): `--fire-rate N` and `--range N` (default 200 each), `--speed N` (movement
   speed, default 90; order-driven mode only).
+
+### Missions (`--game MAP --mission`)
+A Use Map Settings map (from StarEdit, SCMDraft or anywhere) played in first person. The map's own players, forces, units, locations,
+strings and triggers are used: you take its first human slot, other human slots are closed, and computer players act only through their
+triggers (there is no AI yet). You play one hero: your unit standing in a location named `FP Hero`, else your first ground unit with a
+ground weapon. A map that gives you none is refused. The FPS controls apply, and the fire-rate/range tuning applies to the hero's own
+shots, not to the map's other units of its type. The fog of war is on.
+- **Triggers**: our own engine (`src/fp_mission.h`), for every player in the game: StarCraft's loop (players 1-8 in order, every 31
+  frames, waits, Preserve Trigger), the conditions Countdown Timer, Command, Bring, Accumulate, Kill, Switch, Elapsed Time, Opponents,
+  Deaths, Always and Never, and most actions (victory/defeat/draw, text, transmissions, objectives, switches, the countdown timer, create /
+  kill / remove / move / order / give units, deaths, resources, invincibility, hit points, energy, shields, alliances, comments).
+  Camera, sound, portrait and leaderboard actions do nothing in first person. Anything else (AI scripts beyond shared vision, Set Doodad
+  State, scores, ...) is listed on the console when the map loads and skipped; such a condition is false.
+- **HUD**: the mission's messages (8 s each, at most 6), its objectives (top right; O hides and shows them), the countdown timer, and
+  MISSION COMPLETE / MISSION FAILED. Your hero dying fails the mission. R plays it again.
+- **Parity with 1.16.1**: `build/parity_maps DATA_DIR BASE_MAP [OUT_DIR]` writes 16 small self-checking maps on the base map's terrain
+  (Victory when a trigger behaves as our engine says, Defeat on a timeout), plus `fp demo mission.scm`, a two-minute demo (your Marine
+  against two Zerglings). By default they go into the 1.16.1 install's `Maps/fp-parity/`. `fp_trigtest` plays them headless (all
+  Victory); playing them in the real game is by hand, see [`docs/PARITY.md`](docs/PARITY.md). They hold Blizzard terrain: local only.
 
 ### Multiplayer 1v1 (`--game MAP --host [PORT]` / `--game MAP --join HOST[:PORT]`)
 Two players over TCP, each on their own computer (or two windows on one). StarCraft melee start: each player gets a town hall,
@@ -185,14 +205,17 @@ latency; a deliberate state change found on the next frame; a player leaving; fr
 prediction matching the simulation on every frame; over a relay holding everything 50 ms each way, the latency picked from the
 round trip and both games, paced as the window paces them, keeping up with the clock, and falling behind with a latency too short;
 the latency table and the waiting indicator's timing; every game recorded and played back, the full game, the one a player leaves and
-free movement, plus a single-player FPS game, each frame's state as recorded; built with AddressSanitizer), `fp_assettest` (PNG/OGG decode vs independent values, mixer).
+free movement, plus a single-player FPS game, each frame's state as recorded; built with AddressSanitizer), `fp_trigtest` (mission scenarios
+built over the map load raw and as .scm, mission setup, the hero, per-hero tuning, unsupported triggers, all parity maps Victory, determinism),
+`fp_assettest` (PNG/OGG decode vs independent values, mixer).
 Window tests (they open a window briefly): `fp_play ... --selftest-input` for replay, `--game MAP` and `--game MAP --fps --weapons MOD_DIR`
 (use `SDL_AUDIODRIVER=dummy` to stay silent); `--autotest` checks collision against OpenBW `is_walkable`. Multiplayer: start
 `--game MAP --host PORT --selftest-input` and `--game MAP --join 127.0.0.1:PORT --selftest-input` together; both must pass
 (free movement, the default: W walks the hero, the camera stays on it, releasing W stops it; `--fps-order-move` on both for order
 mode). The FPS self-test also checks the feedback (tracers, puff, kill marker, no marker on misses, the damage mark for a hit from
 behind, the low-HP edges), the minimap's cone, the compass, H and `--fov`. Each writes its
-recording into `replays/`; `--watch FILE --selftest-input` plays one: the views switch, it plays to its end, every frame as recorded.
+recording into `replays/`; `--game "out/missions/fp demo mission.scm" --mission --selftest-input` (after `build/parity_maps DATA_DIR MAP
+out/missions`) plays the demo mission: hero, message, objectives, timer, O, the victory trigger, R; `--watch FILE --selftest-input` plays one: the views switch, it plays to its end, every frame as recorded.
 Each self-test also goes into the top-down view: in a replay V, scrolling, the wheel, a click following a unit and the minimap; in
 the sandbox a click selecting the Command Center, a box selecting SCVs and RMB sending them; with a hero V (or F in multiplayer) to
 command from above (multiplayer: the other base in the fog shows nothing there either) and back; a recording seen from above.

@@ -5,6 +5,9 @@
 //   --game MAP           live melee sandbox on a stock map: you are one player, a second base sits idle
 //                        (OpenBW has no AI, so the enemy only acts if you control it)
 //   --game MAP --fps     FPS wave mode: you are a hero unit, waves of the enemy race hunt you (fp_fps.h)
+//   --game MAP --mission a Use Map Settings map played in first person: its players, units and triggers (fp_mission.h);
+//                        you are one hero (your unit in a location named "FP Hero", else your first armed ground unit);
+//                        HUD: the mission's messages, objectives (O) and timer; R plays it again after it ends
 //   --game MAP --host [PORT] / --game MAP --join HOST[:PORT]
 //                        1v1 over the network (fp_net.h): each player has a base and a hero; play the hero in first
 //                        person or step out (F) to command the base. Both players load the same map file. Port 6112.
@@ -49,6 +52,7 @@
 #include "fp_fps.h"
 #include "fp_weapon.h"
 #include "fp_feedback.h"
+#include "fp_mission.h"
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include <algorithm>
@@ -68,7 +72,7 @@ using Clock = std::chrono::steady_clock;
 
 
 struct Args {
-	std::string data, input, game_map, screenshot, weapons, models, eyelevel; bool replay = true, topdown = false, autotest = false, fullscreen = false, no_capture = false, selftest_input = false, fps = false, direct = true, order_move = false, no_vsync = false, model_units = false, inspect = false; int fire_rate = 200, range_pct = 200, speed_pct = 90, inspect_type = 0;
+	std::string data, input, game_map, screenshot, weapons, models, eyelevel; bool replay = true, topdown = false, autotest = false, fullscreen = false, no_capture = false, selftest_input = false, fps = false, mission = false, direct = true, order_move = false, no_vsync = false, model_units = false, inspect = false; int fire_rate = 200, range_pct = 200, speed_pct = 90, inspect_type = 0;
 	int rw = 640, rh = 400, ww = 1280, wh = 800, start_frame = 0; double speed = 1.0, sens = 1.0; // sens: mouse turn/look rate (--sens)
 	race_t race = race_t::terran, enemy = race_t::protoss;
 	RenderParams rp;
@@ -88,6 +92,7 @@ static race_t parse_race(const std::string& s) { if (s == "terran") return race_
 // A replay or a live game, plus its renderer.
 struct Session {
 	std::unique_ptr<replay_player> player; std::unique_ptr<Game> game; std::unique_ptr<Fps> fps; std::unique_ptr<Renderer> r; bool replay = true;
+	std::unique_ptr<Mission> mission; // --mission: the map's triggers (fp_mission.h)
 	bool watch = false; std::unique_ptr<Fps> watched; // --watch: a recorded game and its FPS layer, which nobody plays
 	ModelLibrary* models = nullptr; // 3D models (kept across restarts: loaded models stay cached)
 	int model_mode = Renderer::kModelsBuildings; // kept across restarts; M cycles it
@@ -95,7 +100,7 @@ struct Session {
 	unit_t* inspected() { return inspecting && game ? game->fn().get_unit(inspect_id) : nullptr; }
 	bool eyelevel = true;                         // eye-level sprites when loaded (--eyelevel); kept across restarts, L toggles
 	void open(Assets& assets, const Args& a) {
-		r.reset(); player.reset(); fps.reset(); watched.reset(); game.reset(); watch = false;
+		r.reset(); player.reset(); fps.reset(); watched.reset(); mission.reset(); game.reset(); watch = false;
 		// what playback needs to make the same FPS layer: on, versus, fire rate, range, speed, free movement
 		auto settings = [&](bool versus) { return std::vector<int32_t>{a.fps ? 1 : 0, versus ? 1 : 0, a.fire_rate, a.range_pct, a.speed_pct, a.direct ? 1 : 0}; };
 		if (!a.watch.empty()) {
@@ -114,6 +119,16 @@ struct Session {
 				<< (game->lobby_rtt_ms() > 0 ? bwgame::format(", round trip %.0f ms", game->lobby_rtt_ms()).c_str() : "") << ")" << std::endl;
 			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
 			r->set_viewer(game->owner()); // the other player's units only where yours see them
+		} else if (!a.game_map.empty() && a.mission) { // a Use Map Settings map's own setup and triggers, played as one hero
+			replay = false; game = std::make_unique<Game>(); game->open_mission(a.data, a.game_map);
+			mission = std::make_unique<Mission>(*game, chk::Scenario::from_map(a.game_map));
+			for (auto& u : mission->unsupported()) std::cout << "mission: not supported here, skipped: " << u << std::endl;
+			unit_t* hero = mission_hero(*game, *mission);
+			if (!hero) error("the map gives you no unit to play (an armed ground unit, or one in a location named \"FP Hero\")");
+			fps = std::make_unique<Fps>(*game, 7, a.fire_rate, a.range_pct, a.speed_pct, a.direct); fps->start_mission(hero);
+			if (!a.direct) std::cout << "mission: --fps-order-move plays the hero untuned (its weapon is shared with the map's other units)" << std::endl;
+			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
+			r->set_viewer(game->owner()); // the fog of war: other players' units only where yours see them
 		} else if (!a.game_map.empty()) {
 			replay = false; game = std::make_unique<Game>(); game->open(a.data, a.game_map, a.race, a.enemy, 1, a.fps || a.inspect);
 			if (!a.record.empty() && !game->record(a.record, settings(false))) std::cerr << "cannot write the recording " << a.record << "\n";
@@ -136,7 +151,7 @@ struct Session {
 	}
 	bool live() const { return game != nullptr && !watch; }
 	bool net() const { return game && game->net(); }
-	bool done() { return (replay && player && player->is_done()) || (watch && game->playback_done()); }
+	bool done() { return (replay && player && player->is_done()) || (watch && game->playback_done()) || (mission && (mission->end() != Mission::End::none || !fps->alive())); }
 	// One frame. Multiplayer: false while the other player has not caught up (or after the games disagreed).
 	bool step() {
 		if (game) { if (!game->step()) return false; if (fps) fps->tick(); if (watched) watched->tick(); }
@@ -360,6 +375,7 @@ int main(int argc, char** argv) {
 		else if (k == "--map") { a.input = next(); a.replay = false; }
 		else if (k == "--game") a.game_map = next();
 		else if (k == "--fps") a.fps = true;
+		else if (k == "--mission") { a.mission = true; a.fps = true; }
 		else if (k == "--fire-rate") a.fire_rate = atoi(next());
 		else if (k == "--range") a.range_pct = atoi(next());
 		else if (k == "--speed") a.speed_pct = atoi(next());
@@ -402,6 +418,7 @@ int main(int argc, char** argv) {
 	}
 	if (!a.watch.empty() && (a.net || a.autotest || a.fps || !a.input.empty())) die("--watch plays a recording: no --host/--join, --fps, --replay/--map or --autotest with it (--game MAP only names where the map is)");
 	if (a.fps && a.game_map.empty()) die("--fps needs --game MAP");
+	if (a.mission && (a.net || a.inspect || !a.watch.empty() || !a.record.empty())) die("--mission is single player (no --host/--join, --inspect, --watch or --record with it)");
 	if (a.inspect && (a.game_map.empty() || a.fps)) die("--inspect needs --game MAP, and is a mode of its own (not with --fps)");
 	if (a.inspect_type < 0 || a.inspect_type >= 228) die("--inspect-unit: a units.dat id 0..227 (0 = Marine)");
 	if (a.fire_rate < 10 || a.fire_rate > 1000) die("--fire-rate must be 10..1000 (percent of the StarCraft fire rate)");
@@ -421,7 +438,7 @@ int main(int argc, char** argv) {
 		a.fps = true; a.speed = 1.0; a.netopt.wait_seconds = a.netopt.host ? 0 : 60; // the host waits for a player; a joiner retries for a minute
 		if (a.netopt.name == "player") if (const char* u = getenv("USER")) if (*u) a.netopt.name = u;
 	}
-	if (a.data.empty() || (a.input.empty() && a.game_map.empty() && a.watch.empty())) die("usage: fp_play --data DIR (--replay FILE | --game MAP [--race R] [--enemy R] [(--host [PORT] [--latency N|auto] | --join HOST[:PORT]) [--name NAME] [--no-record]] [--record FILE.fpr] [--fps [--weapons MOD_DIR] [--fps-order-move] [--fire-rate N] [--range N] [--speed N]] | --game MAP --inspect [--inspect-unit ID] | --map FILE | --watch FILE.fpr [--game MAP]) [--res WxH] [--window WxH] [--sim-speed X] [--start-frame N] [--fullscreen] [--no-capture] [--no-vsync] [--view-dist PX] [--eye PX] [--level-h PX] [--fov DEG] [--sens X] [--models DIR [--model-units]] [--eyelevel DIR] [--topdown] [--selftest-input] [--autotest [--screenshot F.ppm]]");
+	if (a.data.empty() || (a.input.empty() && a.game_map.empty() && a.watch.empty())) die("usage: fp_play --data DIR (--replay FILE | --game MAP [--race R] [--enemy R] [(--host [PORT] [--latency N|auto] | --join HOST[:PORT]) [--name NAME] [--no-record]] [--record FILE.fpr] [--fps [--weapons MOD_DIR] [--fps-order-move] [--fire-rate N] [--range N] [--speed N]] | --game MAP --mission (a Use Map Settings map: its triggers, you as one hero) | --game MAP --inspect [--inspect-unit ID] | --map FILE | --watch FILE.fpr [--game MAP]) [--res WxH] [--window WxH] [--sim-speed X] [--start-frame N] [--fullscreen] [--no-capture] [--no-vsync] [--view-dist PX] [--eye PX] [--level-h PX] [--fov DEG] [--sens X] [--models DIR [--model-units]] [--eyelevel DIR] [--topdown] [--selftest-input] [--autotest [--screenshot F.ppm]]");
 	try {
 		Assets assets(a.data);
 		if (!a.eyelevel.empty()) assets.set_eyelevel_dir(a.eyelevel);
@@ -468,7 +485,7 @@ int main(int argc, char** argv) {
 		Pick pick; Overlay ov; bool moving = false; int last_move_order = -100;
 		double orb_dist = 56; bool orb_auto = true; const double kOrbitDegPerSec = 24; // --inspect: camera distance, circling on/off
 		bool firing = false, fire_ready = false, enemy_aimed = false; int last_shots = 0, last_hp = -1, pain_plays = 0, death_plays = 0; double flash = 0, pain_cd = 0; bool dead_seen = false;
-		bool help = false; std::string compass_mark; // H: the controls overlay; the cardinal mark at the compass's centre (tests)
+		bool help = false, show_objectives = true; int objectives_seen = -1; std::string compass_mark; // O: the mission's objectives panel // H: the controls overlay; the cardinal mark at the compass's centre (tests)
 		Feedback fx; const unit_t* last_tgt = nullptr; // tracers, impact puffs, hit marker, damage direction, low HP (fp_feedback.h); the last target aimed at
 		// Multiplayer: commanding the base (free camera, game-mode controls) instead of playing the hero; when to say that
 		// this game waits for the other player's; the hero last followed (a respawned hero is a new unit).
@@ -561,7 +578,7 @@ int main(int argc, char** argv) {
 		};
 
 		if (a.topdown) { if (s.fps) set_commander(true); else set_topdown(true); }
-		SelfTest st; bool live_test = a.selftest_input && s.live() && !s.fps && !s.inspecting, fps_test = a.selftest_input && s.fps && !s.net(), net_test = a.selftest_input && s.net(), watch_test = a.selftest_input && s.watch;
+		SelfTest st; bool live_test = a.selftest_input && s.live() && !s.fps && !s.inspecting, fps_test = a.selftest_input && s.fps && !s.net() && !s.mission, mission_test = a.selftest_input && s.mission != nullptr, net_test = a.selftest_input && s.net(), watch_test = a.selftest_input && s.watch;
 		bool inspect_test = a.selftest_input && s.inspecting;
 
 		// ---- scripted selftest plans ----
@@ -716,6 +733,23 @@ int main(int argc, char** argv) {
 			K(4.3, "check L", [&] { if (assets.eyelevel_count()) st.check("L toggles the eye-level sprites", s.r->eyelevel() != eye_before);
 			                         else st.check("L without eye-level sprites says so", cmd.msg.find("No eye-level") != std::string::npos); });
 			K(4.5, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
+		}
+		if (mission_test) { // mission plan (the demo mission of tools/parity_maps): hero, message, objectives, timer, the end, restart
+			auto K = [&](double t, const char* w, std::function<void()> f) { st.plan.push_back({t, w, f}); };
+			auto zerglings = [&] { int n = 0; for (unit_t& u : G().st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Zergling && !G().fn().unit_dying(&u)) ++n; return n; };
+			K(0.6, "check mission", [&] { Mission& M = *s.mission; unit_t* h = F_().player();
+				st.check("the mission's hero is the Marine in \"FP Hero\" and the camera is on it", h && v.follow == h && h->unit_type->id == UnitTypes::Terran_Marine);
+				st.check("the mission's opening message is on the HUD (\"" + (M.messages().empty() ? std::string() : M.messages()[0].text) + "\")", !M.messages().empty() && M.messages()[0].text.find("Kill the two Zerglings") == 0);
+				st.check("the objectives panel shows the objectives (\"" + M.objectives() + "\")", show_objectives && M.objectives() == "Kill the two Zerglings");
+				st.check(bwgame::format("the countdown timer runs (%d s left)", M.countdown()).c_str(), M.countdown() > 100 && M.countdown() <= 120); });
+			K(0.7, "O", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_O, SDLK_o); });
+			K(0.8, "check O", [&] { st.check("O hides the objectives", !show_objectives); push_key(SDL_KEYDOWN, SDL_SCANCODE_O, SDLK_o); });
+			K(0.9, "check O again", [&] { st.check("O shows them again", show_objectives); });
+			K(1.0, "the Zerglings fall", [&] { for (unit_t& u : G().st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Zergling) G().fn().kill_unit(&u); });
+			K(2.6, "check victory", [&] { st.check(bwgame::format("their deaths fire the victory trigger: MISSION COMPLETE, the game stops (frame %d)", s.frame()).c_str(), s.mission->end() == Mission::End::victory && s.done()); shot("_mission"); });
+			K(2.7, "R", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_R, SDLK_r); });
+			K(3.2, "check restart", [&, zerglings] { st.check(bwgame::format("R plays the mission again (%d Zerglings, hero alive)", zerglings()).c_str(), s.mission && s.mission->end() == Mission::End::none && F_().alive() && zerglings() == 2 && !s.done()); });
+			K(3.3, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
 		if (fps_test) { // FPS plan: aim, hold fire, feedback (animation, sound, pain), death and restart, all through real input events
 			speed = 4.0;
@@ -891,7 +925,7 @@ int main(int argc, char** argv) {
 						case SDLK_0: watch_as(0); break;
 						case SDLK_1: watch_as(1); break;
 						case SDLK_2: watch_as(2); break;
-						case SDLK_r: if (s.net()) { cmd.say("No restart in a multiplayer game"); break; } s.open(assets, a); make_td(); if (s.fps && commander) { commander = false; set_topdown(false); } pick = Pick{}; v.follow = nullptr; watch_slot = -1; /* the old game's units are gone: drop pointers into it */ v.spawn(*s.r); begin_game_view(); acc = 0; moving = false; firing = false; last_shots = 0; last_hp = -1; dead_seen = false; flash = 0; fx.reset(); last_tgt = nullptr; break;
+						case SDLK_r: if (s.net()) { cmd.say("No restart in a multiplayer game"); break; } s.open(assets, a); make_td(); if (s.fps && commander) { commander = false; set_topdown(false); } pick = Pick{}; v.follow = nullptr; watch_slot = -1; /* the old game's units are gone: drop pointers into it */ v.spawn(*s.r); begin_game_view(); acc = 0; moving = false; firing = false; last_shots = 0; last_hp = -1; dead_seen = false; flash = 0; fx.reset(); last_tgt = nullptr; objectives_seen = -1; show_objectives = true; break;
 						case SDLK_F12: if (topdown) save_ppm(bwgame::format("fp_shot_%03d.ppm", shots++), td_fb, td->width(), td->height()); else save_ppm(bwgame::format("fp_shot_%03d.ppm", shots++), fb, a.rw, a.rh); break;
 						case SDLK_m: if (s.models) { // cycle sprites only -> 3D buildings -> 3D buildings and units
 							static const char* names[3] = {"Models: off (sprites only)", "Models: buildings and minerals", "Models: buildings and units (experimental, not animated)"};
@@ -899,6 +933,7 @@ int main(int argc, char** argv) {
 						} else cmd.say("No models loaded (run with --models DIR)"); break;
 						case SDLK_SPACE: if (s.inspecting) { orb_auto = !orb_auto; cmd.say(orb_auto ? "Circling" : "Circling stopped (A/D or the mouse turn around it)"); } break;
 						case SDLK_h: help = !help; break;
+						case SDLK_o: if (s.mission) show_objectives = !show_objectives; break;
 						case SDLK_l: if (assets.eyelevel_count()) { s.eyelevel = !s.eyelevel; s.r->set_eyelevel(s.eyelevel);
 							cmd.say(s.eyelevel ? "Eye-level sprites: on" : "Eye-level sprites: off (original art)"); }
 							else cmd.say("No eye-level sprites loaded (run with --eyelevel DIR)"); break;
@@ -1030,12 +1065,25 @@ int main(int argc, char** argv) {
 					if (s.net()) { // hero score (kills : deaths) and the base's economy
 						hud.text_center(dst.x + dst.w / 2, dst.y + pad, bwgame::format("You %d : %d %s", F.kills, F.deaths, s.game->opponent_name().c_str()), yellow);
 						hud.text(dst.x + pad, dst.y + pad, bwgame::format("Minerals %d  Gas %d  Supply %d/%d", s.game->minerals(), s.game->gas(), s.game->supply_used(), s.game->supply_available()), white, true);
+					} else if (s.mission) { // the mission: its timer, messages, objectives, what it could not run
+						Mission& M = *s.mission;
+						if (M.countdown() >= 0) hud.text_center(dst.x + dst.w / 2, dst.y + pad, bwgame::format("%02d:%02d%s", M.countdown() / 60, M.countdown() % 60, M.countdown_paused() ? "  (paused)" : ""), yellow);
+						std::vector<std::string> lines; for (auto& m : M.messages()) if (s.frame() - m.frame < 8 * 24) { size_t a0 = 0; for (size_t b = 0; b <= m.text.size(); ++b) if (b == m.text.size() || m.text[b] == '\n') { if (b > a0) lines.push_back(m.text.substr(a0, b - a0)); a0 = b + 1; } }
+						if (lines.size() > 6) lines.erase(lines.begin(), lines.end() - 6);
+						for (size_t i = 0; i < lines.size(); ++i) hud.text(dst.x + pad, dst.y + dst.h - pad - lh * 3 - (int)(lines.size() - i) * lh, lines[i], white);
+						if (M.objectives_frame() != objectives_seen) { objectives_seen = M.objectives_frame(); show_objectives = true; }
+						if (show_objectives && !M.objectives().empty()) { int oy = dst.y + pad + sl + 6; hud.text(dst.x + dst.w - pad, oy, "Objectives (O)", yellow, true, true);
+							size_t a0 = 0; const std::string& o = M.objectives(); for (size_t b = 0; b <= o.size(); ++b) if (b == o.size() || o[b] == '\n') { if (b > a0) { oy += sl; hud.text(dst.x + dst.w - pad, oy, o.substr(a0, b - a0), white, true, true); } a0 = b + 1; } }
+						if (!M.unsupported().empty() && s.frame() < 10 * 24) hud.text(dst.x + pad, dst.y + dst.h - pad - lh * 3 - 7 * lh, bwgame::format("This map uses %d trigger kind(s) not supported here; they are skipped (see the console)", (int)M.unsupported().size()), grey, true);
+						Mission::End e = M.end(); std::string big = e == Mission::End::victory ? "MISSION COMPLETE" : e == Mission::End::defeat ? "MISSION FAILED" : e == Mission::End::draw ? "DRAW" : !F.alive() ? "MISSION FAILED" : "";
+						if (!big.empty()) { hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 3, big, e == Mission::End::victory ? SDL_Color{120, 255, 120, 255} : SDL_Color{255, 90, 90, 255});
+							hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 3 + lh + 4, std::string(e == Mission::End::none ? "Your hero died.  " : "") + "Press R to play the mission again", white, true); }
 					} else hud.text(dst.x + dst.w / 2 - 170, dst.y + pad, bwgame::format("Wave %d     Kills %d     Enemies %d", F.wave, F.kills, F.enemies_alive()), yellow);
 					int bw = dst.w / 4, bh = std::max(10, dst.h / 36), bx = dst.x + pad, by = dst.y + dst.h - pad - bh - lh;
 					SDL_SetRenderDrawColor(ren, 20, 20, 20, 255); SDL_Rect bg{bx - 2, by - 2, bw + 4, bh + 4}; SDL_RenderFillRect(ren, &bg);
 					double f = std::max(0.0, std::min(1.0, (double)hp / mx)); SDL_SetRenderDrawColor(ren, f > 0.5 ? 60 : 220, f > 0.5 ? 200 : f > 0.25 ? 170 : 40, 40, 255); SDL_Rect fg{bx, by, (int)(bw * f), bh}; SDL_RenderFillRect(ren, &fg);
 					hud.text(bx, by - lh, bwgame::format("HP %d / %d", hp, mx), white);
-					if (!F.alive()) { hud.text(dst.x + dst.w / 2 - 110, dst.y + dst.h / 2 - lh, "YOU DIED", SDL_Color{255, 90, 90, 255}); hud.text(dst.x + dst.w / 2 - 130, dst.y + dst.h / 2 + 4, s.net() ? std::string(bwgame::format("Back in %d s", (F.respawn_in() + 23) / 24)) : std::string("Press R to restart"), white, true); }
+					if (!F.alive() && !s.mission) { hud.text(dst.x + dst.w / 2 - 110, dst.y + dst.h / 2 - lh, "YOU DIED", SDL_Color{255, 90, 90, 255}); hud.text(dst.x + dst.w / 2 - 130, dst.y + dst.h / 2 + 4, s.net() ? std::string(bwgame::format("Back in %d s", (F.respawn_in() + 23) / 24)) : std::string("Press R to restart"), white, true); }
 				} else if (s.inspecting) {
 					unit_t* iu = s.inspected(); std::string line = "Inspect: unit gone (R puts it back)";
 					if (iu) {
