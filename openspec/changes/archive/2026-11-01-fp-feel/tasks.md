@@ -32,7 +32,7 @@
 
 - [x] 6.1 Update the README (FPS section: default movement, collision, feedback, HUD, options) and `docs/PLAN.md` (M7-M9 done through `fp-feel`, M10 dropped, roadmap row 1); verify the README's commands match the usage text.
 - [x] 6.2 Run `make test`, every window self-test (replay, sandbox, FPS, inspect, host and joiner, watch) and `--autotest`, and `tools/golden.sh` before/after; verify all pass, the golden views are unchanged (no HUD there), and the autotest frame time stays within 10% of the baseline's 3.7 ms.
-- [ ] 6.3 Commit on `fp-feel` and merge to `main`; verify `git log main` shows the merge.
+- [x] 6.3 Commit on `fp-feel` and merge to `main`; verify `git log main` shows the merge.
 
 ## Workflow follow-up
 
