@@ -79,6 +79,41 @@ public:
 		own_act_ = std::make_unique<action_functions>(st, *action_st_); act_ = own_act_.get();
 	}
 
+	// A Use Map Settings game (fp_mission.h): the map's own players, forces, units, locations, strings and triggers. The
+	// local player takes the first human slot; other human slots are closed; computer slots stay computer players (they
+	// act only through their triggers: OpenBW has no AI). "User select" and "random" races become Terran. `chk`: a scenario
+	// to load instead of the map file's (tests); the map path still names it.
+	void open_mission(const std::string& data_dir, const std::string& map, uint32_t seed = 1, const std::vector<uint8_t>* chk = nullptr) {
+		reset(); player_ = std::make_unique<game_player>();
+		player_->init(dir_loader(data_dir));
+		state& st = player_->st();
+		game_load_functions load(st);
+		int human = -1, other = -1;
+		auto setup = [&]() {
+			load.setup_info.victory_condition = 0; load.setup_info.starting_units = 0; load.setup_info.tournament_mode = 0;
+			for (int i = 0; i < 8; ++i) {
+				int c = st.players[i].controller;
+				if (c == player_t::controller_open || c == player_t::controller_occupied) {
+					if (human < 0) { human = i; st.players[i].controller = player_t::controller_occupied; }
+					else st.players[i].controller = player_t::controller_closed;
+				} else if (c == player_t::controller_computer || c == player_t::controller_computer_game) {
+					st.players[i].controller = player_t::controller_computer_game; if (other < 0) other = i;
+				}
+				if (st.players[i].controller == player_t::controller_occupied || st.players[i].controller == player_t::controller_computer_game) {
+					int r = (int)st.players[i].race; if (r != 0 && r != 1 && r != 2) st.players[i].race = race_t::terran;
+				}
+			}
+			st.lcg_rand_state = seed;
+			capture(3);
+		};
+		if (chk) { std::vector<uint8_t> data(*chk); load.load_map_data(data.data(), data.size(), setup, true); }
+		else load.load_map_file(map, setup, true);
+		if (human < 0) error("the map has no human player slot for you");
+		owner_ = human; enemy_ = other >= 0 ? other : (human == 0 ? 1 : 0); map_crc_ = chk ? 0 : file_crc(map); captured(map, "", "");
+		action_st_ = std::make_unique<action_state>();
+		own_act_ = std::make_unique<action_functions>(st, *action_st_); act_ = own_act_.get();
+	}
+
 	// Two-player melee game (fp_net.h): blocks in the lobby until the host starts it; throws if the lobby gives up.
 	// `settings`: a hash of everything else that changes the simulation (e.g. FPS tuning); both players must agree.
 	void open_net(const std::string& data_dir, const std::string& map, race_t race, const NetOptions& o, const std::function<void(const std::string&)>& status, uint32_t settings = 0) {
@@ -147,6 +182,7 @@ public:
 			if (!failure_.empty()) return false; // a mismatch found by this frame's messages
 		}
 		static_cast<game_player&>(*player_).next_frame();
+		if (after_frame_) after_frame_();
 		if (net_ || rec_) { uint32_t h = state_hash(); if (net_) send_hash(h); if (rec_) rec_->hash(frame(), h); }
 		return true;
 	}
@@ -207,6 +243,10 @@ public:
 	void set_before_step(std::function<void()> f) { before_step_ = std::move(f); }
 	// More simulation state to cover in state_hash() (state kept outside OpenBW, e.g. the heroes' free movement).
 	void set_hash_extra(std::function<uint32_t()> f) { hash_extra_ = std::move(f); }
+	// The mission's trigger engine (fp_mission.h): runs inside step() right after OpenBW's frame (where OpenBW's own trigger
+	// loop runs), and its state goes into the state hash next to the FPS layer's.
+	void set_after_frame(std::function<void()> f) { after_frame_ = std::move(f); }
+	void set_hash_mission(std::function<uint32_t()> f) { hash_mission_ = std::move(f); }
 
 	// ---- two-player status ----
 	bool net() const { return net_ != nullptr; }
@@ -233,6 +273,7 @@ public:
 			add((u->hp + u->shield_points).raw_value); add((uint32_t)u->order_type->id); add(u->ground_weapon_cooldown);
 		}
 		if (hash_extra_) add(hash_extra_());
+		if (hash_mission_) add(hash_mission_());
 		return h;
 	}
 
@@ -263,7 +304,7 @@ public:
 	}
 
 private:
-	void reset() { leave(); net_.reset(); own_act_.reset(); act_ = nullptr; action_st_.reset(); player_.reset(); failure_.clear(); desync_frame_ = -1; sel_.clear(); sel_frame_ = -1000; hashes_ = {};
+	void reset() { leave(); after_frame_ = nullptr; hash_mission_ = nullptr; net_.reset(); own_act_.reset(); act_ = nullptr; action_st_.reset(); player_.reset(); failure_.clear(); desync_frame_ = -1; sel_.clear(); sel_frame_ = -1000; hashes_ = {};
 		play_.reset(); play_pos_ = 0; left_noted_ = false; setup_ = {}; }
 	int uid(unit_t* u) { return u ? (int)fn().get_unit_id(u).raw_value : 0; }
 	bool select_units(unit_t* const* us, size_t n, bool add) {
@@ -331,6 +372,7 @@ private:
 		const auto& rs = play_->records();
 		while (play_pos_ < rs.size() && rs[play_pos_].kind == 'a' && rs[play_pos_].frame <= frame()) { const auto& r = rs[play_pos_++]; apply(r.slot, r.data.data(), r.data.size()); }
 		static_cast<game_player&>(*player_).next_frame();
+		if (after_frame_) after_frame_();
 		if (play_pos_ < rs.size() && rs[play_pos_].kind == 'h' && rs[play_pos_].frame == frame()) {
 			if (state_hash() != rs[play_pos_].hash) failure_ = format("the playback went its own way at frame %d (its state differs from the recorded game's)", frame()).c_str();
 			++play_pos_;
@@ -346,7 +388,8 @@ private:
 	int owner_ = 0, enemy_ = 1;
 	std::function<void(int, data_loading::data_reader_le&)> fps_handler_;
 	std::function<void()> before_step_;
-	std::function<uint32_t()> hash_extra_;
+	std::function<uint32_t()> hash_extra_, hash_mission_;
+	std::function<void()> after_frame_;
 	std::vector<unit_id> sel_; int sel_frame_ = -1000;
 	std::array<std::pair<int, uint32_t>, kHashRing> hashes_{};
 	uint32_t settings_ = 0, map_crc_ = 0;
