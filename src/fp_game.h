@@ -218,6 +218,8 @@ public:
 	bool stop() { ActionWriter w; w.u8(26).u8(0); return command(w); }
 	bool train(UnitTypes t) { ActionWriter w; w.u8(31).u16((int)t); return command(w); }
 	bool build(Orders o, UnitTypes t, xy_t<size_t> tile) { ActionWriter w; w.u8(12).u8((int)o).u16((int)tile.x).u16((int)tile.y).u16((int)t); return command(w); }
+	bool research(TechTypes t) { ActionWriter w; w.u8(48).u8((int)t); return command(w); }   // at the selected building
+	bool upgrade(UpgradeTypes t) { ActionWriter w; w.u8(50).u8((int)t); return command(w); } // at the selected building
 
 	// The human player's selection. Two-player game: what this player last selected, until that command has been applied.
 	std::vector<unit_t*> selection() {

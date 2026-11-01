@@ -13,6 +13,7 @@
 //      clock. 6. the same network with a latency too short for it: the games wait on each other and fall behind.
 // Before them, without a network: the latency table and the waiting indicator's timing.
 #include "fp_fps.h"
+#include "fp_director.h"
 #include <arpa/inet.h>
 #include <atomic>
 #include <deque>
@@ -20,6 +21,7 @@
 #include <functional>
 #include <iostream>
 #include <map>
+#include <mutex>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -384,6 +386,19 @@ int main(int argc, char** argv) {
 	}
 
 	std::error_code ec; std::filesystem::remove_all(recs, ec);
+	// 8. A production director in each game (fp_director.h): both players Terran, each director acting through its own
+	// player's commands; the two games stay in step.
+	std::cout << "session 8: a production director in each game\n";
+	{
+		Peer h{"host", true, race_t::terran}, j{"joiner", false, race_t::terran}; const int kFrames = 4 * 60 * 24;
+		std::map<Peer*, std::unique_ptr<Director>> dirs; std::mutex m;
+		auto script = [&](Peer& p) { Director* d; { std::lock_guard<std::mutex> l(m); auto& slot = dirs[&p]; if (!slot) { slot = std::make_unique<Director>(p.g); slot->add("marine", 4); } d = slot.get(); } d->tick(); };
+		session(h, j, data, map, port + 8, kFrames, script);
+		int d = first_difference(h, j);
+		check(h.error.empty() && j.error.empty() && (int)h.hashes.size() == kFrames && d < 0, "with a director in each game, the two games hold the same state on all " + std::to_string(std::min(h.hashes.size(), j.hashes.size())) + " frames" + (d >= 0 ? " (first difference after step " + std::to_string(d) + ")" : ""));
+		auto marines = [](Game& g, int slot) { int n = 0; for (unit_t& u : g.st().player_units[slot]) if (u.unit_type->id == UnitTypes::Terran_Marine) ++n; return n; };
+		check(marines(h.g, h.g.owner()) >= 1 && marines(h.g, j.g.owner()) >= 1, bwgame::format("both directors produced Marines (%d and %d, seen in the host's game)", marines(h.g, h.g.owner()), marines(h.g, j.g.owner())).c_str());
+	}
 	std::cout << (failures ? "NETTEST FAILED" : "NETTEST PASSED") << "\n";
 	return failures ? 1 : 0;
 }
