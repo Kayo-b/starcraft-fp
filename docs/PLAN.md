@@ -1,7 +1,12 @@
 # StarCraft First-Person — Plan
 
 Base: this repo (`main`), OpenBW headers in `../starcraft-data/openbw`, extracted Remastered data in
-`../starcraft-data/casc-scratch/extracted`. Order of work: the map in pseudo-3D, then the base FPS, then commander mode.
+`../starcraft-data/casc-scratch/extracted`. Order of work: the map in pseudo-3D, then the base FPS, then the game modes
+(see Roadmap).
+
+Since 2026-11-01 new work is tracked as OpenSpec changes (`openspec/changes/`, specs in `openspec/specs/`): propose,
+apply, archive, one branch per change. This file keeps the locked decisions, the roadmap and the history of the
+milestones done before; each change still updates its status line here.
 
 ## Locked decisions
 1. Software renderer (CPU, SDL2, threaded columns), extended. The world is rebuilt from the map's own data and art, the
@@ -17,7 +22,9 @@ Base: this repo (`main`), OpenBW headers in `../starcraft-data/openbw`, extracte
    stay 2D where it reads better; buildings stay 3D unless their sprites can be made to work in first person.
 5. Free movement is the `--fps` default; `--fps-order-move` keeps the order-driven mode; `--fps-move-shoot` stays
    accepted as an alias.
-6. Commander mode (FPS + simplified RTS) is a new mode, `--commander`, planned in detail once phases 1-2 are accepted.
+6. The game modes and how they are controlled are decided in the `baseline-specs` change's design (decisions G1-G11
+   for multiplayer, S1-S6 for single player, P1-P2 for policy and order; 2026-11-01). This replaces the earlier plan of
+   a separate `--commander` mode.
 7. One branch per milestone off `main`. Each milestone ends runnable, tests green, golden views reviewed, README and this
    file updated, committed and merged to `main`. Nothing is pushed unless asked.
 8. Every feature pushed to the remote also gets a blog post on kayo-b.github.io (the "StarCraft FP #N" series), if it
@@ -104,19 +111,37 @@ Status: `todo`, `doing`, `done`.
 
 ### Phase 2 — base FPS (`fp-feel-*`)
 - **M7** `todo` Free movement default; hero collision with units and building footprints (slide); `--speed` scales
-  the free top speed; tests for being blocked by a unit and a building.
+  the free top speed; tests for being blocked by a unit and a building. Locked decision 5 is not built yet: `--fps`
+  still defaults to order-driven movement, and `--fps-order-move` does not exist (finding F1 of `baseline-specs`;
+  roadmap change 1).
 - **M8** `todo` Combat feedback: enemy projectiles/impacts (M4), hero tracers and impact puffs, hit marker,
   directional damage indicator, low-HP effect.
 - **M9** `todo` HUD: minimap (terrain, unit dots, view cone), compass, help overlay, `--fov`, `--sens`.
 - **M10** `todo` Game loop: difficulty curve, score/time/best wave, clean restart, enemy attack/death sounds.
 
-### Phase 3 — commander mode (`--commander`; revise this section before starting)
-- **C1** Hero plus your base (workers, town hall) and an enemy base with a simple scripted AI (OpenBW has none).
-- **C2** Simplified economy: workers gather on their own; number keys queue the race's core units at the right building.
-- **C3** Squad orders at the crosshair (follow me, attack here, move here, hold) in groups of 12; squad AI.
-- **C4** Building placement in first person: footprint ghost at the crosshair with OpenBW's placement check.
-- **C5** Enemy build order and attack waves; win/lose by the main building.
-- **C6** Tactical map while TAB is held.
+### Roadmap (2026-11-01; replaces the Phase 3 "commander mode" sketch)
+StarCraft in first person, two modes on one engine. Multiplayer: you play the hero and command from a first-person
+wheel; a production director builds the tech path the requested units need; three fixed squads. Single player:
+spec-ops missions written with StarCraft's own triggers in StarEdit, extended by `fp:` comment directives; the original
+campaigns later. Decisions: `baseline-specs` design (archived under `openspec/changes/archive/`). Each row is an OpenSpec
+change.
+
+| # | Change | Delivers | Status |
+|---|--------|----------|--------|
+| 0 | `baseline-specs` | specs for what is built; this roadmap; `openspec/config.yaml` constraints | `doing` |
+| 1 | `fp-feel` | M7-M9: free movement default, collision with units and buildings, combat feedback, HUD | `todo` |
+| 2 | `trigger-engine-core` | the spec-ops subset of trigger conditions and actions; parity harness against 1.16.1 | `todo` |
+| 3 | `spec-ops-support` | `fp:` directives, support calls (charges), hero kit, command wheel (support branch only) | `todo` |
+| 4 | `enemy-behavior` | guard, patrol, alert; the first StarEdit mission: spec-ops playable end to end | `todo` |
+| 5 | `production-director` | production goals, tech graph, automatic economy, expand order | `todo` |
+| 6 | `squads-and-wheel` | three squads, the full wheel, bunker and turret placement | `todo` |
+| 7 | `mode-multiplayer-fp` | TvT rules, AI opponent through the director: multiplayer playable | `todo` |
+| 8 | `trigger-engine-full` | Use Map Settings compatibility | `todo` |
+| 9 | `campaign-ai`, `campaign-mode` | `aiscript.bin` interpreter; the original campaigns in first person | `todo` |
+
+Phase 1 leftovers (M3.6, M4, M5, M6) stay their own changes, taken when something needs them (M8's hit feedback likely
+needs M4's projectiles). Whether M10 (the wave mode's game loop) is still wanted next to spec-ops missions is decided
+in `fp-feel`'s proposal.
 
 ### Phase 4 — multiplayer (`fp-multiplayer`)
 Asked for 2026-10-25: keep the game at the FPS level plus the RTS commands and production that exist; no full StarCraft

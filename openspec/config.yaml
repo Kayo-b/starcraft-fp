@@ -1,0 +1,24 @@
+schema: spec-driven
+
+# Constraints an agent cannot infer by reading the code.
+context: |
+  Blizzard game data, maps, SC Evo Complete models and anything extracted from them are for local use only and are
+  never committed; tools read them from paths outside the repo (DATA_DIR, MAPS_DIR, MODELS_DIR, WEAPONS_DIR).
+  The classic 1.16.1 install (~/.wine/drive_c/GOG Games/Starcraft) may be read as a behaviour reference only:
+  decompiled or disassembled code never enters the repo. What is learned from it is written as clean-room behaviour
+  notes in specs, and acceptance is differential (the same test map in real 1.16.1 under Wine and in our engine).
+  OpenBW is the authority for simulation, orders and combat. Anything that changes the simulation must run identically
+  in both games of a multiplayer match and in recordings: it runs in the simulation step or goes out as a command.
+  One branch per change off main; each ends runnable, tests green, golden views reviewed, README and docs/PLAN.md
+  updated, committed and merged to main. Nothing is pushed unless the user asks. A pushed feature with interesting
+  technical material gets a blog post (docs/PLAN.md locked decision 8).
+  Feel cannot be tested headless: each change that affects play asks the user for a short play check.
+
+rules:
+  specs:
+    - Each requirement names the test that verifies it, or says "play check" or "untested".
+    - Tuning numbers are stated as current defaults with the option that sets them.
+  design:
+    - A change that touches game data, models or the 1.16.1 reference restates the local-use and clean-room constraint.
+  tasks:
+    - Each change ends with make test, the window self-tests, golden views reviewed and README / docs/PLAN.md updated.
