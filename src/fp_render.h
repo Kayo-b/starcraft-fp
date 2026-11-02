@@ -223,6 +223,7 @@ public:
 	void set_viewer(int player) { viewer_ = player; fog_.clear(); memory_.clear(); }
 	int viewer() const { return viewer_; }
 	void set_eye_h(double h) { p_.eye_h = h; } // eye above the floor under the camera (px)
+	void set_fov(double f) { p_.fov = f; }     // the field of view across the render width (degrees): the scope zooms it
 	// Eye-level sprites (Assets::set_eyelevel_dir) on or off; L toggles it while playing.
 	void set_eyelevel(bool on) { eyelevel_ = on; }
 	bool eyelevel() const { return eyelevel_ && assets_.eyelevel_count() > 0; }

@@ -209,6 +209,16 @@ int main(int argc, char** argv) {
 			unit_t* z = nullptr; for (unit_t& u : b.r.g->st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Zergling) z = &u;
 			if (z) b.f->fire(z); b.step(12); int after = 0; for (unit_t* u : sq) after += b.b->state(u) == Behavior::kAlert;
 			check(z && before == 0 && after == 4, bwgame::format("heard: the hero's shot 300 px away alerts the squad (%d alert before, %d after)", before, after).c_str()); }
+		  { // cloaked (ghost-spec-ops): a Ghost hero cloaked within the squad's sight is not seen, its shot 300 px off is not heard,
+			// and the Zergling it hits notices it
+			int zx = cx + 420, zy = cy; BRun b = make([&](chk::MissionMap& m) { m.units[0].type = 1; m.researched.push_back({0, 10}); m.units.push_back({Zergling, zx, zy, 7}); });
+			unit_t* h = b.f->player(); if (h) h->energy = fp8::integer(200); b.f->cloak(true); b.step(12); auto sq = group(b, cx, cy, 80);
+			b.f->place(sx, sy); b.step(48); int seen = 0; for (unit_t* u : sq) seen += b.b->state(u) == Behavior::kAlert;
+			check(b.f->ghost() && b.f->cloaked() && seen == 0 && !b.b->detected(), bwgame::format("cloaked: a Ghost in the squad's sight is not seen (%d of %d alert), UNDETECTED", seen, (int)sq.size()).c_str());
+			int px = cx + 300, py = cy; probe.snap(px, py, 8, from); b.f->place(px, py); b.step(24);
+			unit_t* z = nullptr; for (unit_t& u : b.r.g->st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Zergling) z = &u;
+			if (z) b.r.g->fn().set_unit_hp(z, fp8::integer(35)); if (z) b.f->fire(z); b.step(12); int heard = 0; for (unit_t* u : sq) heard += b.b->state(u) == Behavior::kAlert;
+			check(z && heard == 0 && b.b->state(z) == Behavior::kAlert, bwgame::format("cloaked: its shot 300 px from the squad is not heard (%d alert), the Zergling it hit notices (%s)", heard, z && b.b->state(z) == Behavior::kAlert ? "alert" : "calm").c_str()); }
 		  { // allied: a computer player allied with the hero's player (Set Alliance Status) leaves the hero alone in its sight
 			BRun b = make([&](chk::MissionMap& m) { auto& t = m.trigger({7}); t.conditions.push_back({kAlways}); t.actions.push_back({kAlliance, 0, 0, 0, 0, 0, 0, 1}); });
 			b.step(12); auto sq = group(b, cx, cy, 80); b.f->place(sx, sy); b.step(48); int alert = 0; for (unit_t* u : sq) alert += b.b->state(u) == Behavior::kAlert;
@@ -255,8 +265,8 @@ int main(int argc, char** argv) {
 				int marines = r.g->st().unit_counts[7][UnitTypes::Terran_Marine], firebats = r.g->st().unit_counts[7][UnitTypes::Terran_Firebat], turret = r.g->st().unit_counts[7][UnitTypes::Terran_Missile_Turret], depots = r.g->st().unit_counts[7][UnitTypes::Terran_Supply_Depot];
 				if (die) { r.g->fn().u_set_status_flag(h, unit_t::status_flag_invincible, false); r.g->fn().kill_unit(h); step(30);
 					check(!f.alive() && r.m->end() == Mission::End::none, "Outpost Raid: the hero's death ends the mission as a failure (no trigger needed)"); return; }
-				check(marines == 9 && firebats == 2 && turret == 1 && depots == 2 && said("Get up on that ridge") && sup.charges(0, Support::kScan) == 1 && f.stim_researched(),
-				      bwgame::format("Outpost Raid loads: %d Marines, %d Firebats, the relay turret (%d), %d depots; the briefing; a scan; Stim Packs", marines, firebats, turret, depots).c_str());
+				check(marines == 9 && firebats == 2 && turret == 1 && depots == 2 && said("Get up on that ridge") && sup.charges(0, Support::kScan) == 1 && h->unit_type->id == UnitTypes::Terran_Ghost && f.can_cloak(),
+				      bwgame::format("Outpost Raid loads: %d Marines, %d Firebats, the relay turret (%d), %d depots; the briefing; a scan; the hero a Ghost with Personnel Cloaking", marines, firebats, turret, depots).c_str());
 				xy evac = loc_centre("Evac"), ridge = loc_centre("Ridge");
 				f.place(evac.x, evac.y); step(4 * 24); check(r.m->end() == Mission::End::none, "Outpost Raid: the evac point before the relay is down does not end the mission");
 				f.place(ridge.x, ridge.y); step(3 * 24); check(said("Good view") && sup.charges(0, Support::kAirstrike) == 1, "Outpost Raid: the ridge grants an airstrike");

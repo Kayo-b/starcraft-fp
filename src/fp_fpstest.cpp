@@ -296,7 +296,42 @@ int main(int argc, char** argv) {
 				unit_t* zair = zh ? g2.spawn(UnitTypes::Zerg_Mutalisk, xy{zh->sprite->position.x + 40, zh->sprite->position.y}, g2.enemy()) : nullptr;
 				unit_t* zgnd = zh ? g2.spawn(UnitTypes::Zerg_Zergling, xy{zh->sprite->position.x - 40, zh->sprite->position.y}, g2.enemy()) : nullptr;
 				check(zh && zair && zgnd && !f2.is_enemy(zair) && f2.fire(zair) == Fps::ShotResult::none && f2.is_enemy(zgnd), "targets: a hero without an air weapon (Fenix, Zealot) has no target in a flyer, and one in a Zergling"); }
-			else check(false, "targets: an open strip for the target checks"); } }
+			else check(false, "targets: an open strip for the target checks"); }
+		  // The Ghost (ghost-spec-ops). Cloak: StarCraft's Personnel Cloaking on the hero (its energy, the drain); an enemy Marine
+		  // beside it cannot shoot it until a detector (a Missile Turret) stands by. Scope: a shot deals three times the damage
+		  // and cools down twice as long, and the hero walks at half speed.
+		  { Game g; g.open(argv[1], argv[2], race_t::terran, race_t::terran, 1, true); Fps f(g, 7, 100, 100, 90, true); xy at;
+			unit_t* k = g.spawn(UnitTypes::Hero_Sarah_Kerrigan, g.start_location(g.owner()), g.owner()); f.start_mission(k);
+			if (k && open_strip(g, k, at)) { f.place(at.x, at.y); g.step(); f.tick(); k->energy = fp8::integer(200);
+				check(f.ghost() && f.can_cloak() && !f.cloaked(), "Ghost: Kerrigan is a Ghost and may cloak (a hero needs no research)");
+				f.cloak(true); for (int i = 0; i < 4; ++i) { g.step(); f.tick(); } int e1 = f.energy();
+				for (int i = 0; i < 240; ++i) { g.step(); f.tick(); } int e2 = f.energy();
+				check(f.cloaked() && e1 <= 200 - f.cloak_cost() && e2 < e1, bwgame::format("Ghost: G cloaks the hero for %d energy, and the cloak drains it (200 -> %d -> %d in 10 s)", f.cloak_cost(), e1, e2).c_str());
+				unit_t* m = g.spawn(UnitTypes::Terran_Marine, xy{at.x + 90, at.y}, g.enemy()); int hp0 = (int)k->hp.integer_part();
+				for (int i = 0; i < 72; ++i) { g.step(); f.tick(); }
+				check(m && (int)k->hp.integer_part() == hp0 && g.fn().unit_is_undetected(k, g.enemy()), bwgame::format("Ghost: cloaked, an enemy Marine 90 px away does not shoot it (HP %d -> %d over 3 s)", hp0, (int)k->hp.integer_part()).c_str());
+				unit_t* t = g.spawn(UnitTypes::Terran_Missile_Turret, xy{at.x + 208, at.y}, g.enemy());
+				for (int i = 0; i < 72; ++i) { g.step(); f.tick(); }
+				check(t && !g.fn().unit_is_undetected(k, g.enemy()) && (int)k->hp.integer_part() < hp0, bwgame::format("Ghost: a Missile Turret beside it detects it, and the Marine shoots (HP %d -> %d)", hp0, (int)k->hp.integer_part()).c_str());
+				if (t) g.fn().kill_unit(t); if (m) g.fn().kill_unit(m); f.cloak(false); for (int i = 0; i < 24; ++i) { g.step(); f.tick(); }
+				check(!f.cloaked(), "Ghost: G again decloaks");
+				g.fn().set_unit_hp(k, k->unit_type->hitpoints); g.fn().u_set_status_flag(k, unit_t::status_flag_invincible, true);
+				// two Zealots in range: one unscoped shot at the first, one scoped at the second
+				unit_t* z1 = g.spawn(UnitTypes::Protoss_Zealot, xy{at.x + 120, at.y - 40}, g.enemy()), *z2 = g.spawn(UnitTypes::Protoss_Zealot, xy{at.x + 120, at.y + 40}, g.enemy());
+				auto life = [](unit_t* u) { return u ? (int)u->hp.integer_part() + (int)u->shield_points.integer_part() : 0; };
+				int l1 = life(z1), l2 = life(z2); for (int i = 0; i < 30; ++i) { g.step(); f.tick(); } // the cooldown of the last shot runs out
+				l1 = life(z1); l2 = life(z2);
+				bool shot1 = z1 && f.fire(z1) == Fps::ShotResult::hit; int c1 = std::max((int)k->ground_weapon_cooldown, (int)k->air_weapon_cooldown); g.step(); f.tick(); int d1 = l1 - life(z1);
+				for (int i = 0; i < 40; ++i) { g.step(); f.tick(); }
+				f.scope(true); g.step(); f.tick(); l2 = life(z2);
+				bool shot2 = z2 && f.fire(z2) == Fps::ShotResult::hit; int c2 = std::max((int)k->ground_weapon_cooldown, (int)k->air_weapon_cooldown); g.step(); f.tick(); int d2 = l2 - life(z2);
+				check(shot1 && shot2 && f.scoped(g.owner()) && d1 > 0 && d2 >= 3 * d1 - 2, bwgame::format("Ghost: a scoped shot deals three times the damage (%d -> %d of a Zealot's life)", d1, d2).c_str());
+				check(c1 > 0 && c2 == 2 * c1, bwgame::format("Ghost: and cools down twice as long (%d -> %d frames)", c1, c2).c_str());
+				if (z1) g.fn().kill_unit(z1); if (z2) g.fn().kill_unit(z2);
+				f.place(at.x, at.y); g.step(); f.tick(); double top = 0; for (int i = 0; i < 20; ++i) { f.drive(1, 0); g.step(); f.tick(); top = std::max(top, f.speed()); }
+				f.halt(); f.scope(false); for (int i = 0; i < 24; ++i) { g.step(); f.tick(); } f.place(at.x, at.y); g.step(); f.tick(); double top0 = 0; for (int i = 0; i < 20; ++i) { f.drive(1, 0); g.step(); f.tick(); top0 = std::max(top0, f.speed()); }
+				check(top > 0 && std::fabs(top - top0 * Fps::kScopeSpeed / 100) < 3, bwgame::format("Ghost: scoped, it walks at half speed (%.0f px/s; %.0f without)", top, top0).c_str()); }
+			else check(false, "Ghost: Kerrigan spawned on an open strip"); } }
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "FPSTEST FAILED" : "FPSTEST PASSED") << "\n";
 	return failures ? 1 : 0;
