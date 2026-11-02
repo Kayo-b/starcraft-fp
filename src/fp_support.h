@@ -8,6 +8,9 @@
 // creates the units. The calls in progress advance in tick(), once per frame after Fps::tick(), on frame counts and
 // positions only, so every run and both games of a match agree. Support units are the player's own (OpenBW does the
 // fighting), invincible, and removed when they leave, which counts as no death (Mission::forget).
+// The units come from the caller's race (zerg-protoss-start): Terran a Comsat scan, a Dropship, Wraiths; Protoss an
+// Observer, a Shuttle, Scouts; Zerg an Overlord, an Overlord, Mutalisks. An Observer or Overlord "scan" is a detector that
+// stays over the point kEyeSeconds and is then removed. The calls and their directives (scan, drop, airstrike) are the same.
 #pragma once
 #include "fp_fps.h"
 #include "fp_mission.h"
@@ -27,7 +30,19 @@ public:
 	static constexpr int kDefaultCooldown[kCalls] = {10, 20, 30}; // seconds
 	static constexpr int kStrikeRadius = 320;                   // px around the point the airstrike's Wraiths fight in
 	static const char* name(int c) { static const char* n[kCalls] = {"scan", "drop", "airstrike"}; return c >= 0 && c < kCalls ? n[c] : "?"; }
-	static const char* title(int c) { static const char* n[kCalls] = {"Scan", "Supply drop", "Airstrike"}; return c >= 0 && c < kCalls ? n[c] : "?"; }
+	static constexpr int kEyeSeconds = 15;
+	// What each call brings for a race (race_t: 0 Zerg, 1 Terran, 2 Protoss; others as Terran), and its title.
+	struct RaceKit { UnitTypes eye, carrier, striker; const char* titles[kCalls]; };
+	static const RaceKit& kit(int race) {
+		static const RaceKit k[3] = {
+			{UnitTypes::Zerg_Overlord, UnitTypes::Zerg_Overlord, UnitTypes::Zerg_Mutalisk, {"Overlord", "Overlord drop", "Mutalisk strike"}},
+			{UnitTypes::Spell_Scanner_Sweep, UnitTypes::Terran_Dropship, UnitTypes::Terran_Wraith, {"Scan", "Supply drop", "Airstrike"}},
+			{UnitTypes::Protoss_Observer, UnitTypes::Protoss_Shuttle, UnitTypes::Protoss_Scout, {"Observer", "Shuttle drop", "Scout strike"}}};
+		return k[race == 0 || race == 2 ? race : 1];
+	}
+	static const char* title(int c, int race = 1) { return c >= 0 && c < kCalls ? kit(race).titles[c] : "?"; }
+	int race(int slot) const { return slot >= 0 && slot < 8 ? (int)g_.st().players[slot].race : 1; }
+	const char* title_of(int c) const { return title(c, race(g_.owner())); } // the local player's
 
 	Support(Game& g, Fps& f, Mission* m) : g_(g), f_(f), m_(m) {
 		for (auto& s : cooldown_) for (int c = 0; c < kCalls; ++c) s[c] = kDefaultCooldown[c];
@@ -56,6 +71,8 @@ public:
 	int charges(int slot, int c) const { return slot >= 0 && slot < 8 && c >= 0 && c < kCalls ? charges_[slot][c] : 0; }
 	int cooldown(int slot, int c) const { return cooldown_[slot][c]; }
 	int seconds_left(int slot, int c) const { int f = ready_[slot][c] - g_.frame(); return f > 0 ? (f + kFrames - 1) / kFrames : 0; }
+	// The unit each call of player `slot` brings (the menu's icons): the eye, the carrier, the striker.
+	UnitTypes unit_of(int slot, int c) const { const RaceKit& k = kit(race(slot)); return c == kScan ? k.eye : c == kDrop ? k.carrier : k.striker; }
 	bool any(int slot) const { for (int c = 0; c < kCalls; ++c) if (granted_[slot][c]) return true; return false; }
 	int in_progress() const { return (int)active_.size(); }
 	// The units of the calls in progress (tests).
@@ -67,8 +84,8 @@ public:
 		int s = g_.owner();
 		if (c < 0 || c >= kCalls) return "No such support";
 		if (!f_.alive()) return "Your hero is dead";
-		if (charges_[s][c] <= 0) return std::string("No ") + title(c) + "s left";
-		if (seconds_left(s, c) > 0) return std::string(title(c)) + " ready in " + std::to_string(seconds_left(s, c)) + " s";
+		if (charges_[s][c] <= 0) return std::string("No ") + title_of(c) + "s left";
+		if (seconds_left(s, c) > 0) return std::string(title_of(c)) + " ready in " + std::to_string(seconds_left(s, c)) + " s";
 		if (!on_floor || x < 0 || y < 0 || x >= g_.st().game->map_width || y >= g_.st().game->map_height) return "Aim at the floor to call support";
 		ActionWriter m; m.u8(Game::kChanFps).u8(Fps::kMsgSupportCall).u8(c).u16((int)x).u16((int)y); g_.custom(m);
 		return "";
@@ -79,7 +96,7 @@ public:
 		const int now = g_.frame();
 		for (size_t i = 0; i < active_.size();) {
 			Active& a = active_[i]; bool done = false;
-			if (a.kind == kDrop) done = tick_drop(a, now); else if (a.kind == kAirstrike) done = tick_strike(a, now); else done = true;
+			if (a.kind == kDrop) done = tick_drop(a, now); else if (a.kind == kAirstrike) done = tick_strike(a, now); else done = tick_eye(a, now);
 			if (done) active_.erase(active_.begin() + (long)i); else ++i;
 		}
 	}
@@ -117,10 +134,16 @@ private:
 		unit_t* hero = f_.hero(slot);
 		if (!hero || g_.fn().unit_dying(hero) || charges_[slot][c] <= 0 || g_.frame() < ready_[slot][c]) return;
 		--charges_[slot][c]; ready_[slot][c] = g_.frame() + cooldown_[slot][c] * kFrames;
-		xy at{x, y};
-		if (c == kScan) {
+		xy at{x, y}; const RaceKit& k = kit(race(slot));
+		if (c == kScan && k.eye == UnitTypes::Spell_Scanner_Sweep) {
 			const unit_type_t* st = g_.fn().get_unit_type(UnitTypes::Spell_Scanner_Sweep);
 			if (unit_t* u = g_.fn().create_unit(st, g_.fn().restrict_move_target_to_valid_bounds(st, at), slot)) { g_.fn().finish_building_unit(u); g_.fn().complete_unit(u); }
+			return;
+		}
+		if (c == kScan) { // an Observer or Overlord over the point: a detector, for kEyeSeconds
+			unit_t* u = g_.spawn(k.eye, at, slot); if (!u) return;
+			g_.fn().u_set_status_flag(u, unit_t::status_flag_invincible, true);
+			active_.push_back({c, slot, x, y, x, y, g_.frame(), 0, g_.frame(), {g_.fn().get_unit_id(u).raw_value}});
 			return;
 		}
 		// from beyond the target, seen from the hero
@@ -129,7 +152,7 @@ private:
 		int far = c == kDrop ? 480 : 640, mw = (int)g_.st().game->map_width, mh = (int)g_.st().game->map_height;
 		int ex = std::max(64, std::min(mw - 64, x + (int)(dx * far / len))), ey = std::max(64, std::min(mh - 64, y + (int)(dy * far / len)));
 		Active a{c, slot, x, y, ex, ey, g_.frame(), 0, g_.frame(), {}};
-		int n = c == kDrop ? 1 : 3; UnitTypes type = c == kDrop ? UnitTypes::Terran_Dropship : UnitTypes::Terran_Wraith;
+		int n = c == kDrop ? 1 : 3; UnitTypes type = c == kDrop ? k.carrier : k.striker;
 		for (int i = 0; i < n; ++i) {
 			int side = (i - (n - 1) / 2) * 28; xy p{std::max(32, std::min(mw - 32, ex + (int)(-dy * side / len))), std::max(32, std::min(mh - 32, ey + (int)(dx * side / len)))};
 			unit_t* u = g_.spawn(type, p, slot); if (!u) continue;
@@ -150,11 +173,13 @@ private:
 		a.units.erase(std::remove(a.units.begin(), a.units.end(), 0u), a.units.end());
 		return all;
 	}
+	bool tick_eye(Active& a, int now) { return now - a.start >= kEyeSeconds * kFrames && gone(a, now, 0); }
 	bool tick_drop(Active& a, int now) {
 		if (a.phase == 0) {
 			unit_t* d = a.units.empty() ? nullptr : g_.fn().get_unit(unit_id((uint16_t)a.units[0]));
 			if (!d || dist2(d->sprite->position, xy{a.x, a.y}) <= 16 * 16 || now - a.start >= 10 * kFrames) { // arrived: heal the player's ground units at the point
-				for (unit_t& u : g_.st().player_units[a.slot]) if (!g_.fn().u_flying(&u) && !g_.fn().ut_building(&u) && !g_.fn().unit_dying(&u) && dist2(u.sprite->position, xy{a.x, a.y}) <= 128 * 128) g_.fn().set_unit_hp(&u, u.unit_type->hitpoints);
+				for (unit_t& u : g_.st().player_units[a.slot]) if (!g_.fn().u_flying(&u) && !g_.fn().ut_building(&u) && !g_.fn().unit_dying(&u) && dist2(u.sprite->position, xy{a.x, a.y}) <= 128 * 128) {
+					g_.fn().set_unit_hp(&u, u.unit_type->hitpoints); if (u.unit_type->has_shield) g_.fn().set_unit_shield_points(&u, fp8::integer(u.unit_type->shield_points)); }
 				leave(a, now);
 			}
 			return false;

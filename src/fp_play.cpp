@@ -553,11 +553,14 @@ int main(int argc, char** argv) {
 			menu.root = MenuItem{}; menu.close(); placing = UnitTypes::None; join_squad = Squads::kBravo;
 			const auto& T = tech::terran(); auto entry = [&](const tech::Item& it, int act) { return leaf(game_name(it), act, (int)(&it - &T[0]), item_icon(it)); };
 			auto page = [](const std::string& l, int icon, std::vector<MenuItem> c) { MenuItem m; m.label = l; m.icon = icon; m.children = std::move(c); return m; };
-			std::vector<MenuItem> support = {leaf(Support::title(Support::kScan), kMSupport, Support::kScan, s.game ? s.game->fn().get_tech_type(TechTypes::Scanner_Sweep)->icon : -1),
-				leaf(Support::title(Support::kDrop), kMSupport, Support::kDrop, (int)UnitTypes::Terran_Dropship), leaf(Support::title(Support::kAirstrike), kMSupport, Support::kAirstrike, (int)UnitTypes::Terran_Wraith)};
+			// the support calls by the player's race (their units' icons; the Comsat scan's own)
+			const int race = s.game ? (int)s.game->st().players[s.game->owner()].race : 1; const Support::RaceKit& rk = Support::kit(race);
+			std::vector<MenuItem> support = {leaf(Support::title(Support::kScan, race), kMSupport, Support::kScan, rk.eye == UnitTypes::Spell_Scanner_Sweep ? (s.game ? s.game->fn().get_tech_type(TechTypes::Scanner_Sweep)->icon : -1) : (int)rk.eye),
+				leaf(Support::title(Support::kDrop, race), kMSupport, Support::kDrop, (int)rk.carrier), leaf(Support::title(Support::kAirstrike, race), kMSupport, Support::kAirstrike, (int)rk.striker)};
+			const int basic = race == 0 ? (int)UnitTypes::Zerg_Zergling : race == 2 ? (int)UnitTypes::Protoss_Zealot : (int)UnitTypes::Terran_Marine; // the squad page's icon
 			auto order = [&](int q, const char* l, int o, int icon) { return leaf(l, kMSquad, q * 8 + o, icon); };
 			if (!s.director) { menu.root.children = support; // a mission: the support calls, and the hero's squad if it has one
-				if (s.squads) menu.root.children.push_back(page("Squad", (int)UnitTypes::Terran_Marine, {order(Squads::kAlpha, "Follow me", Squads::kFollow, 233), order(Squads::kAlpha, "Attack here", Squads::kAttack, 230),
+				if (s.squads) menu.root.children.push_back(page("Squad", basic, {order(Squads::kAlpha, "Follow me", Squads::kFollow, 233), order(Squads::kAlpha, "Attack here", Squads::kAttack, 230),
 					order(Squads::kAlpha, "Move here", Squads::kMove, 228), order(Squads::kAlpha, "Hold", Squads::kHold, 255)}));
 				return; }
 			MenuItem produce = page("Produce", (int)UnitTypes::Terran_Barracks, {});
@@ -577,7 +580,7 @@ int main(int argc, char** argv) {
 			if (s.support) menu.root.children.push_back(page("Support", (int)UnitTypes::Terran_Comsat_Station, support));
 		};
 		build_menu();
-		auto support_key = [&](int c) { std::string why = s.support->call(c, pick.gx, pick.gy, pick.ground); cmd.say(why.empty() ? std::string(Support::title(c)) + " called" : why); };
+		auto support_key = [&](int c) { std::string why = s.support->call(c, pick.gx, pick.gy, pick.ground); cmd.say(why.empty() ? std::string(s.support->title_of(c)) + " called" : why); };
 		// Research and upgrades: the level the next entry would be (1 for a research), 0 when there is nothing left to add
 		// (researched or listed; an upgrade's last level reached or listed).
 		auto next_level = [&](const tech::Item& item) -> int {
@@ -975,17 +978,19 @@ int main(int argc, char** argv) {
 			K(2.6, "check decloak", [&] { st.check("G again decloaks", !F_().cloaked()); });
 			K(2.7, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
-		else if (mission_test && s.squads) { // a squad mission (Raynor's Raiders): Raynor, his squad and its orders through the menu, Stim Packs, the end
+		else if (mission_test && s.squads) { // a squad mission (Raynor's Raiders, Fenix's Vanguard, Hunter Killer): the hero, its squad and its orders through the menu, the race's calls and ability, the end
 			auto K = [&](double t, const char* w, std::function<void()> f) { st.plan.push_back({t, w, f}); };
-			static double move_x = 0, move_y = 0;
-			K(0.6, "check raynor", [&] { unit_t* h = F_().player(); Mission& M = *s.mission; int marines = 0, medics = 0;
-				for (unit_t* u : s.squads->members(Squads::kAlpha)) { marines += u->unit_type->id == UnitTypes::Terran_Marine; medics += u->unit_type->id == UnitTypes::Terran_Medic; }
-				st.check(bwgame::format("the hero is Jim Raynor (%d HP; a Marine has 40), the camera on him", h ? (int)h->hp.integer_part() : 0).c_str(), h && v.follow == h && h->unit_type->id == UnitTypes::Hero_Jim_Raynor_Marine && h->hp.integer_part() > 40);
-				st.check(bwgame::format("his squad: %d Marines and %d Medic, following him", marines, medics).c_str(), marines == 5 && medics == 1 && s.squads->order_of(Squads::kAlpha) == Squads::kFollow);
-				st.check("the briefing is on the HUD", !M.messages().empty() && M.messages()[0].text.find("Alright, Raiders") != std::string::npos);
+			static double move_x = 0, move_y = 0; static int race = 1;
+			K(0.6, "check hero", [&] { unit_t* h = F_().player(); Mission& M = *s.mission; race = (int)G().st().players[G().owner()].race; int n = s.squads->size(Squads::kAlpha);
+				st.check(bwgame::format("the hero is the map's (%s, %d HP), the camera on it", h ? cmd.name(h).c_str() : "none", h ? (int)h->hp.integer_part() : 0).c_str(), h && v.follow == h);
+				if (h && h->unit_type->id == UnitTypes::Hero_Jim_Raynor_Marine) st.check("Jim Raynor is stronger than a Marine (40 HP)", h->hp.integer_part() > 40);
+				st.check(bwgame::format("its squad of %d follows it", n).c_str(), n >= 5 && s.squads->order_of(Squads::kAlpha) == Squads::kFollow);
+				st.check("the briefing is on the HUD", !M.messages().empty() && M.messages()[0].text.size() > 20);
 				if (h) G().fn().u_set_status_flag(h, unit_t::status_flag_invincible, true); });
 			K(0.7, "C", [&] { push_char('c'); });
-			K(0.8, "4", [&] { st.check("C: the menu's fourth entry is the squad", menu.open && menu.page().children.size() == 4 && menu.page().children[3].label == "Squad"); push_char('4'); });
+			K(0.8, "4", [&] { st.check(bwgame::format("C: the race's calls (%s, %s, %s) and the squad as the fourth entry", Support::title(0, race), Support::title(1, race), Support::title(2, race)).c_str(),
+					menu.open && menu.page().children.size() == 4 && menu.page().children[0].label == Support::title(0, race) && menu.page().children[2].label == Support::title(2, race) && menu.page().children[3].label == "Squad");
+				shot_window("_calls"); push_char('4'); });
 			K(0.9, "look down", [&] { st.check("4 opens the Squad page: follow, attack, move, hold, lettered", menu.open && menu.depth() == 2 && menu.page().children.size() == 4 && menu.key(0) == 'A'); shot_window("_squad"); v.cam.pitch = -a.rh * 0.8; });
 			K(1.0, "c", [&] { move_x = pick.gx; move_y = pick.gy; st.check(bwgame::format("the crosshair is on the floor (%.0f,%.0f)", pick.gx, pick.gy).c_str(), pick.ground); push_char('c'); });
 			K(1.2, "check move", [&] { xy t = s.squads->target_of(Squads::kAlpha);
@@ -993,10 +998,15 @@ int main(int argc, char** argv) {
 			K(1.3, "C 4 a", [&] { push_char('c'); push_char('4'); push_char('a'); });
 			K(1.5, "check follow", [&] { st.check("C 4 A: Follow me again", !menu.open && s.squads->order_of(Squads::kAlpha) == Squads::kFollow); });
 			K(1.6, "G", [&] { push_char('g'); });
-			K(1.75, "check stim", [&] { st.check("G: Stim Packs (Raynor needs no research)", F_().stimmed()); });
-			K(1.8, "the Hatchery falls", [&] { for (unit_t& u : G().st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Hatchery) G().fn().kill_unit(&u); });
-			K(3.4, "check victory", [&] { st.check("its death fires the victory trigger: MISSION COMPLETE", s.mission->end() == Mission::End::victory && s.done()); });
-			K(3.5, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
+			K(1.75, "check ability", [&] { // the race's: Stim Packs (Raynor, no research needed), burrowing (the Hunter Killer), none for Fenix (shields instead)
+				if (race == 1) st.check("G: Stim Packs (Raynor needs no research)", F_().stimmed());
+				else if (race == 0) st.check("G: the Hunter Killer burrows (BURROWED)", F_().burrowed());
+				else st.check(bwgame::format("Protoss: the hero has shields on the HUD (%d of %d), and G no ability", F_().player_shields(), F_().player_max_shields()).c_str(), F_().player_max_shields() > 0 && !F_().stimmed() && !F_().burrowed());
+				shot("_ability"); if (race == 0) push_char('g'); });
+			K(3.9, "check up", [&] { if (race == 0) st.check("G again (pressed while it was still digging in): it comes up", !F_().burrowed()); });
+			K(4.0, "the base falls", [&] { for (unit_t& u : G().st().player_units[7]) if (G().fn().ut_resource_depot(&u)) G().fn().kill_unit(&u); });
+			K(5.6, "check victory", [&] { st.check("its main building's death fires the victory trigger: MISSION COMPLETE", s.mission->end() == Mission::End::victory && s.done()); });
+			K(5.7, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
 		else if (mission_test) { // mission plan (the demo mission of tools/parity_maps): hero, message, objectives, timer, the end, restart
 			auto K = [&](double t, const char* w, std::function<void()> f) { st.plan.push_back({t, w, f}); };
@@ -1223,16 +1233,18 @@ int main(int argc, char** argv) {
 						case SDLK_2: if (s.support && !commander) support_key(Support::kDrop); else watch_as(2); break;
 						case SDLK_3: if (s.support && !commander) support_key(Support::kAirstrike); break;
 						case SDLK_c: if ((s.support || s.director) && s.fps && !commander && !topdown && s.fps->alive()) { menu.begin(); placing = UnitTypes::None; } break;
-						case SDLK_g: if (s.fps && !commander && s.fps->mission() && s.fps->alive()) { Fps& F = *s.fps; // the hero's ability: Personnel Cloaking (a Ghost), Stim Packs (a Marine)
-								if (F.ghost()) {
+						case SDLK_g: if (s.fps && !commander && s.fps->alive()) { Fps& F = *s.fps; // the hero's ability, in every mode with a hero: burrowing (a Zerg hero), Personnel Cloaking (a Ghost), Stim Packs (a Marine)
+								if (F.can_burrow()) { bool b = F.burrowed(); F.burrow(!b); cmd.say(b ? "Unburrowing" : "Burrowed: only detectors see you; you cannot move or shoot (G to come up)"); }
+								else if (F.ghost()) {
 									if (!F.can_cloak()) cmd.say("Personnel Cloaking is not researched");
 									else if (F.cloaked()) { F.cloak(false); cmd.say("Decloaked"); }
 									else if (F.energy() < F.cloak_cost()) cmd.say(bwgame::format("Not enough energy to cloak (%d of %d)", F.energy(), F.cloak_cost()));
 									else { F.cloak(true); cmd.say("Cloaked: only detectors see you; it drains energy"); } }
+								else if ((int)s.game->st().players[s.game->owner()].race != 1) cmd.say("Your hero has no ability on G");
 								else if (!F.stim_researched()) cmd.say("Stim Packs are not researched");
 								else if (!F.can_stim()) cmd.say("Stim Packs: not enough HP (it costs 10)");
 								else { F.stim(); cmd.say("Stim Packs"); } } break;
-						case SDLK_z: if (s.fps && !commander && s.fps->mission() && s.fps->alive()) { // the Ghost's sniper scope
+						case SDLK_z: if (s.fps && !commander && s.fps->alive()) { // the Ghost's sniper scope
 								if (!s.fps->ghost()) { cmd.say("Only a Ghost has a sniper scope"); break; }
 								bool on = !s.fps->scope_wanted(); s.fps->scope(on); cmd.say(on ? "Scope up: three times the damage, half the rate, a slow walk" : "Scope down"); } break;
 						case SDLK_r: if (s.net()) { cmd.say("No restart in a multiplayer game"); break; } s.open(assets, a); make_td(); if (s.fps && commander) { commander = false; set_topdown(false); } pick = Pick{}; v.follow = nullptr; watch_slot = -1; /* the old game's units are gone: drop pointers into it */ v.spawn(*s.r); begin_game_view(); acc = 0; moving = false; firing = false; last_shots = 0; last_hp = -1; dead_seen = false; flash = 0; fx.reset(); last_tgt = nullptr; objectives_seen = -1; show_objectives = true; build_menu(); break;
@@ -1404,7 +1416,7 @@ int main(int argc, char** argv) {
 							Support& S = *s.support; int me = s.game->owner(), sy = dst.y + dst.h - pad - sl * 2 - 3 * sl;
 							hud.text(dst.x + dst.w - pad, sy - sl, "Support (C: menu)", yellow, true, true);
 							for (int c = 0; c < Support::kCalls; ++c) { int n = S.charges(me, c), left = S.seconds_left(me, c);
-								hud.text(dst.x + dst.w - pad, sy + c * sl, bwgame::format("%d  %s  x%d%s", c + 1, Support::title(c), n, left > 0 && n > 0 ? bwgame::format("  (%d s)", left).c_str() : ""), n > 0 && left == 0 ? white : grey, true, true); } }
+								hud.text(dst.x + dst.w - pad, sy + c * sl, bwgame::format("%d  %s  x%d%s", c + 1, S.title_of(c), n, left > 0 && n > 0 ? bwgame::format("  (%d s)", left).c_str() : ""), n > 0 && left == 0 ? white : grey, true, true); } }
 						if (!M.unsupported().empty() && s.frame() < 10 * 24) hud.text(dst.x + pad, dst.y + dst.h - pad - lh * 4 - 8 * lh, bwgame::format("This map uses %d trigger kind(s) not supported here; they are skipped (see the console)", (int)M.unsupported().size()), grey, true);
 						Mission::End e = M.end(); std::string big = e == Mission::End::victory ? "MISSION COMPLETE" : e == Mission::End::defeat ? "MISSION FAILED" : e == Mission::End::draw ? "DRAW" : !F.alive() ? "MISSION FAILED" : "";
 						if (!big.empty()) { hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 3, big, e == Mission::End::victory ? SDL_Color{120, 255, 120, 255} : SDL_Color{255, 90, 90, 255});
@@ -1413,7 +1425,9 @@ int main(int argc, char** argv) {
 					int bw = dst.w / 4, bh = std::max(10, dst.h / 36), bx = dst.x + pad, by = dst.y + dst.h - pad - bh - lh;
 					SDL_SetRenderDrawColor(ren, 20, 20, 20, 255); SDL_Rect bg{bx - 2, by - 2, bw + 4, bh + 4}; SDL_RenderFillRect(ren, &bg);
 					double f = std::max(0.0, std::min(1.0, (double)hp / mx)); SDL_SetRenderDrawColor(ren, f > 0.5 ? 60 : 220, f > 0.5 ? 200 : f > 0.25 ? 170 : 40, 40, 255); SDL_Rect fg{bx, by, (int)(bw * f), bh}; SDL_RenderFillRect(ren, &fg);
-					hud.text(bx, by - lh, bwgame::format("HP %d / %d", hp, mx), white);
+					const int shields = F.player_shields(), max_shields = F.player_max_shields(); // a Protoss hero's shields: a blue band over the top of the bar
+					if (max_shields > 0 && F.alive()) { SDL_SetRenderDrawColor(ren, 70, 140, 255, 255); SDL_Rect sb{bx, by, (int)(bw * std::max(0.0, std::min(1.0, (double)shields / max_shields))), std::max(3, bh / 3)}; SDL_RenderFillRect(ren, &sb); }
+					hud.text(bx, by - lh, bwgame::format("HP %d / %d", hp, mx) + (max_shields > 0 ? bwgame::format("   Shields %d / %d", shields, max_shields) : std::string()) + (F.burrowed() ? "   BURROWED" : ""), F.burrowed() ? cyan : white);
 					if (F.alive() && F.max_energy() > 0) { // a caster hero (the Ghost): its energy, and whether it is cloaked or scoped
 						int ex = bx + bw + 14; double ef = std::max(0.0, std::min(1.0, (double)F.energy() / F.max_energy()));
 						SDL_SetRenderDrawColor(ren, 20, 20, 20, 255); SDL_Rect ebg{ex - 2, by - 2, bw / 2 + 4, bh + 4}; SDL_RenderFillRect(ren, &ebg);
@@ -1531,10 +1545,10 @@ int main(int argc, char** argv) {
 					std::vector<std::string> L;
 					if (topdown && s.live()) L = {"LMB select (drag: a box of your units)   RMB order the selection", "T worker   Y combat unit   B supply at the mouse   X stop   E into the selected unit", "WASD / arrows / the window edge scroll   wheel zoom   MMB drag   minimap: click to move, RMB to order", std::string("V first person") + (s.fps ? "   F your hero" : "")};
 					else if (topdown) L = {"LMB follow a unit   WASD / arrows / edge scroll   wheel zoom   MMB drag   minimap click", s.watch ? "1 / 2 a player's eyes   0 all of it   P pause   = / - speed" : "TAB next unit   F free   P pause   = / - speed   R restart", "V first person"};
-					else if (s.fps && !commander) L = {s.fps->direct() ? "WASD walk (free movement: walk and shoot at once)" : "WASD move (StarCraft move orders; the hero stands still to shoot)", "Mouse aim   LMB (hold) fire   RMB walk to the crosshair", s.net() ? "F command your base from above (your hero fights on its own)" : "V / F command from above (the hero fights on its own)   F back into it", s.net() ? "Q leave the game (the other player wins)" : "R restart   P pause   = / - speed"};
-					if (s.mission && !topdown && !commander) { L.push_back("1 / 2 / 3 scan / supply drop / airstrike at the crosshair   C the command menu");
+					else if (s.fps && !commander) L = {s.fps->direct() ? "WASD walk (free movement: walk and shoot at once)" : "WASD move (StarCraft move orders; the hero stands still to shoot)", "Mouse aim   LMB (hold) fire   RMB walk to the crosshair   G the hero's ability (stim, cloak, burrow)", s.net() ? "F command your base from above (your hero fights on its own)" : "V / F command from above (the hero fights on its own)   F back into it", s.net() ? "Q leave the game (the other player wins)" : "R restart   P pause   = / - speed"};
+					if (s.mission && !topdown && !commander) { L.push_back(s.support ? bwgame::format("1 / 2 / 3 %s / %s / %s at the crosshair   C the command menu", s.support->title_of(0), s.support->title_of(1), s.support->title_of(2)) : std::string("C the command menu"));
 						if (s.squads) L.push_back("C 4 your squad: A follow me, B attack here, C move here, D hold (at the crosshair)");
-						L.push_back(s.fps && s.fps->ghost() ? "G cloak / decloak (Personnel Cloaking: energy; detectors still see you)   Z sniper scope (x3 damage, half the rate, a slow walk)" : "G Stim Packs"); L.push_back("O the mission's objectives"); }
+						L.push_back(s.fps && s.fps->can_burrow() ? "G burrow / unburrow (hidden from all but detectors; no moving or shooting underground)" : s.fps && s.fps->ghost() ? "G cloak / decloak (Personnel Cloaking: energy; detectors still see you)   Z sniper scope (x3 damage, half the rate, a slow walk)" : "G Stim Packs"); L.push_back("O the mission's objectives"); }
 					if (s.director && s.fps && !topdown && !commander) L.push_back("C the command menu: 1-9 a page, A-Z an entry, a number how many (Shift keeps that many), Backspace / RMB back, Esc close");
 					else if (s.inspecting) L = {"Mouse / A / D turn around the unit   W / S / wheel distance", "Space stop the circling   Up / Down eye height   R reset"};
 					else if (s.live()) L = {"LMB select under the crosshair (Shift adds)   RMB order (move, attack, gather, rally)", "E possess / release the selected unit (WASD drives it)   TAB next unit   F free camera", "T worker   Y combat unit   B supply at the crosshair   X stop", s.net() ? "F back to your hero   V from above" : "P pause   = / - speed   R restart   V top-down"};

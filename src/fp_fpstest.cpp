@@ -331,7 +331,24 @@ int main(int argc, char** argv) {
 				f.place(at.x, at.y); g.step(); f.tick(); double top = 0; for (int i = 0; i < 20; ++i) { f.drive(1, 0); g.step(); f.tick(); top = std::max(top, f.speed()); }
 				f.halt(); f.scope(false); for (int i = 0; i < 24; ++i) { g.step(); f.tick(); } f.place(at.x, at.y); g.step(); f.tick(); double top0 = 0; for (int i = 0; i < 20; ++i) { f.drive(1, 0); g.step(); f.tick(); top0 = std::max(top0, f.speed()); }
 				check(top > 0 && std::fabs(top - top0 * Fps::kScopeSpeed / 100) < 3, bwgame::format("Ghost: scoped, it walks at half speed (%.0f px/s; %.0f without)", top, top0).c_str()); }
-			else check(false, "Ghost: Kerrigan spawned on an open strip"); } }
+			else check(false, "Ghost: Kerrigan spawned on an open strip"); }
+		  // Burrow (zerg-protoss-start): a Zerg hero (the Hunter Killer) burrows with G: hidden from an enemy without a detector,
+		  // it neither walks nor shoots; unburrowed, it walks again.
+		  { Game g; g.open(argv[1], argv[2], race_t::zerg, race_t::terran, 1, true); Fps f(g, 7, 100, 100, 90, true); xy at;
+			unit_t* k = g.spawn(UnitTypes::Hero_Hunter_Killer, g.start_location(g.owner()), g.owner()); f.start_mission(k);
+			if (k && open_strip(g, k, at)) { f.place(at.x, at.y); g.step(); f.tick();
+				check(f.can_burrow() && !f.burrowed() && !f.ghost(), "burrow: the Hunter Killer may burrow (a hero needs no research)");
+				f.burrow(true); for (int i = 0; i < 48; ++i) { g.step(); f.tick(); }
+				unit_t* m = g.spawn(UnitTypes::Terran_Marine, xy{at.x + 100, at.y}, g.enemy()); for (int i = 0; i < 24; ++i) { g.step(); f.tick(); }
+				xy p0 = k->sprite->position; int hp0 = (int)k->hp.integer_part();
+				for (int i = 0; i < 48; ++i) { f.drive(1, 0); g.step(); f.tick(); }
+				bool shot = m && f.fire(m) != Fps::ShotResult::none;
+				check(f.burrowed() && g.fn().u_burrowed(k) && g.fn().unit_is_undetected(k, g.enemy()) && k->sprite->position == p0 && !shot && (int)k->hp.integer_part() == hp0,
+				      bwgame::format("burrow: G burrows it: undetected by the Marine beside it (HP %d -> %d), and it neither walks (%d px) nor shoots", hp0, (int)k->hp.integer_part(), (int)std::hypot(k->sprite->position.x - p0.x, k->sprite->position.y - p0.y)).c_str());
+				if (m) g.fn().kill_unit(m); f.drive(0, 0); f.burrow(false); for (int i = 0; i < 48; ++i) { g.step(); f.tick(); }
+				xy p1 = k->sprite->position; for (int i = 0; i < 24; ++i) { f.drive(1, 0); g.step(); f.tick(); }
+				check(!f.burrowed() && k->sprite->position.x - p1.x > 20, bwgame::format("burrow: G again brings it up, and it walks again (%d px)", k->sprite->position.x - p1.x).c_str()); }
+			else check(false, "burrow: the Hunter Killer spawned on an open strip"); } }
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "FPSTEST FAILED" : "FPSTEST PASSED") << "\n";
 	return failures ? 1 : 0;

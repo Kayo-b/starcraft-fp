@@ -15,6 +15,7 @@
 #include "bwgame.h"
 #include "actions.h"
 #include "dir_loader.h"
+#include "fp_chk.h"
 #include "fp_net.h"
 #include "fp_replay.h"
 #include <array>
@@ -32,7 +33,7 @@ public:
 	// Custom message channels (first byte of a custom command).
 	enum : uint8_t { kChanGame = 1, kChanFps = 2, kChanCmd = 3 };
 	enum : uint8_t { kHello = 1, kHash = 2 };
-	static constexpr int kProtocol = 11;  // bump when commands, the lobby or the simulation-side code change incompatibly
+	static constexpr int kProtocol = 12;  // bump when commands, the lobby or the simulation-side code change incompatibly
 	// Every frame each game sends a hash of its state; the other compares it with its own for that frame (kept for the
 	// last kHashRing frames). OpenBW's own check (sync.h, every 32 frames) drops the connection on a mismatch; this one
 	// comes first and says why.
@@ -79,8 +80,8 @@ public:
 		own_act_ = std::make_unique<action_functions>(st, *action_st_); act_ = own_act_.get();
 	}
 
-	// A Use Map Settings game (fp_mission.h): the map's own players, forces, units, locations, strings and triggers. The
-	// local player takes the first human slot; other human slots are closed; computer slots stay computer players (they
+	// A Use Map Settings game (fp_mission.h): the map's own players, races, forces, units, locations, strings and triggers.
+	// The local player takes the first human slot; other human slots are closed; computer slots stay computer players (they
 	// act only through their triggers: OpenBW has no AI). "User select" and "random" races become Terran. `chk`: a scenario
 	// to load instead of the map file's (tests); the map path still names it.
 	void open_mission(const std::string& data_dir, const std::string& map, uint32_t seed = 1, const std::vector<uint8_t>* chk = nullptr) {
@@ -89,6 +90,11 @@ public:
 		state& st = player_->st();
 		game_load_functions load(st);
 		int human = -1, other = -1;
+		// The races the map sets (SIDE): OpenBW has made every open and computer slot "user select" by the time the setup
+		// runs, so they are read here; a fixed race (Zerg, Terran, Protoss) is kept, user select and random become Terran.
+		std::array<int, 12> side; side.fill(5);
+		{ fp::chk::Scenario sc = chk ? fp::chk::Scenario::parse(chk->data(), chk->size()) : fp::chk::Scenario::from_map(map);
+		  if (auto* sd = sc.find("SIDE")) for (size_t i = 0; i < 12 && i < sd->size(); ++i) side[i] = (*sd)[i]; }
 		auto setup = [&]() {
 			load.setup_info.victory_condition = 0; load.setup_info.starting_units = 0; load.setup_info.tournament_mode = 0;
 			for (int i = 0; i < 8; ++i) {
@@ -99,9 +105,8 @@ public:
 				} else if (c == player_t::controller_computer || c == player_t::controller_computer_game) {
 					st.players[i].controller = player_t::controller_computer_game; if (other < 0) other = i;
 				}
-				if (st.players[i].controller == player_t::controller_occupied || st.players[i].controller == player_t::controller_computer_game) {
-					int r = (int)st.players[i].race; if (r != 0 && r != 1 && r != 2) st.players[i].race = race_t::terran;
-				}
+				if (st.players[i].controller == player_t::controller_occupied || st.players[i].controller == player_t::controller_computer_game)
+					st.players[i].race = side[i] >= 0 && side[i] <= 2 ? (race_t)side[i] : race_t::terran;
 			}
 			st.lcg_rand_state = seed;
 			// Computer players act through triggers and fp_behavior.h only (OpenBW has no AI): their units idle as a human
