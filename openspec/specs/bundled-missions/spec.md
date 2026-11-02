@@ -16,9 +16,11 @@ hold Blizzard terrain, so they stay local. Verified by `fp_trigtest` (both load 
 - **THEN** both files exist and load as missions
 
 ### Requirement: Outpost Raid
-The mission SHALL play as: insertion on the plains (a Marine with Stim Packs and one scan), the ridge on the plateau
-(an airstrike granted), the outpost's relay turret destroyed (a drop granted, the hero healed, the outpost hunting it),
-then the evac point for Victory. The hero's death fails it. Verified by `fp_trigtest` (a scripted playthrough).
+The mission SHALL play as the Ghost's spec-ops mission: insertion on the plains (a Ghost with Personnel Cloaking and
+one scan, the briefing naming cloak (G) and scope (Z)), the ridge on the plateau (an airstrike granted; the relay turret
+is a detector that sees through the cloak), the outpost's relay turret destroyed (a drop granted, the hero healed, the
+outpost hunting it), then the evac point for Victory. The hero's death fails it. Verified by `fp_trigtest` (a scripted
+playthrough) and the Ghost window self-test.
 
 #### Scenario: Played through
 - **WHEN** the hero reaches the ridge, the turret is destroyed, and the hero reaches the evac point
@@ -27,3 +29,7 @@ then the evac point for Victory. The hero's death fails it. Verified by `fp_trig
 #### Scenario: Evac too early
 - **WHEN** the hero reaches the evac point before the turret is destroyed
 - **THEN** the mission goes on
+
+#### Scenario: A Ghost
+- **WHEN** the mission starts
+- **THEN** the hero is a Ghost that can cloak
