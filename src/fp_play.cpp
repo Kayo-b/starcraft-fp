@@ -57,7 +57,7 @@
 #include "fp_behavior.h"
 #include "fp_director.h"
 #include "fp_squads.h"
-#include "fp_wheel.h"
+#include "fp_menu.h"
 #include "fp_ai.h"
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
@@ -261,6 +261,7 @@ struct Hud {
 		SDL_SetTextureColorMod(e.tex, 255, 255, 255); SDL_Rect d{x, y, e.w, e.h}; SDL_RenderCopy(ren, e.tex, nullptr, &d);
 	}
 	int line_h(bool sm) const { return TTF_FontHeight(sm ? small : big) + 2; }
+	int width(const std::string& s, bool sm) const { int w = 0, h = 0; if (ok) TTF_SizeUTF8(sm ? small : big, s.c_str(), &w, &h); return w; }
 	void text_center(int x, int y, const std::string& s, SDL_Color c, bool sm = false) {
 		int w = 0, h = 0; if (ok) TTF_SizeUTF8(sm ? small : big, s.c_str(), &w, &h); text(x - w / 2, y, s, c, sm);
 	}
@@ -338,6 +339,9 @@ struct SelfTest {
 	bool finished() const { return next >= plan.size(); }
 };
 static void push_key(SDL_EventType t, SDL_Scancode sc, SDL_Keycode sym, uint16_t mod = 0) { SDL_Event ev{}; ev.type = t; ev.key.keysym.scancode = sc; ev.key.keysym.sym = sym; ev.key.keysym.mod = mod; SDL_PushEvent(&ev); }
+// A key pressed and released: a digit or a lower-case letter.
+static void push_char(char c, uint16_t mod = 0) { SDL_Scancode sc = c >= 'a' && c <= 'z' ? (SDL_Scancode)(SDL_SCANCODE_A + (c - 'a')) : c == '0' ? SDL_SCANCODE_0 : (SDL_Scancode)(SDL_SCANCODE_1 + (c - '1'));
+	push_key(SDL_KEYDOWN, sc, (SDL_Keycode)c, mod); push_key(SDL_KEYUP, sc, (SDL_Keycode)c, mod); }
 static void push_button(Uint8 b) { SDL_Event ev{}; ev.type = SDL_MOUSEBUTTONDOWN; ev.button.button = b; SDL_PushEvent(&ev); }
 static void push_button_up(Uint8 b) { SDL_Event ev{}; ev.type = SDL_MOUSEBUTTONUP; ev.button.button = b; SDL_PushEvent(&ev); }
 static void push_motion(int xrel, int yrel = 0) { SDL_Event ev{}; ev.type = SDL_MOUSEMOTION; ev.motion.xrel = xrel; ev.motion.yrel = yrel; SDL_PushEvent(&ev); }
@@ -455,7 +459,7 @@ int main(int argc, char** argv) {
 	if (!a.watch.empty() && (a.net || a.autotest || a.fps || !a.input.empty())) die("--watch plays a recording: no --host/--join, --fps, --replay/--map or --autotest with it (--game MAP only names where the map is)");
 	if (a.fps && a.game_map.empty()) die("--fps needs --game MAP");
 	if (a.ai_level != "easy" && a.ai_level != "normal" && a.ai_level != "hard") die("--ai: easy, normal or hard");
-	if (a.net && !a.no_director) a.director = true; // multiplayer: each player commands through the director, squads and wheel
+	if (a.net && !a.no_director) a.director = true; // multiplayer: each player commands through the director, squads and the command menu
 	if (a.no_director) a.director = false;
 	if (a.skirmish && (a.game_map.empty() || a.net || a.mission || a.inspect || !a.watch.empty() || a.fps)) die("--skirmish: --game MAP, single player (your hero and base against the other base)");
 	if (a.director && (a.game_map.empty() || a.mission || a.inspect || !a.watch.empty() || (a.fps && !a.net))) die("--director / --produce: in the sandbox (--game MAP) or a multiplayer game");
@@ -498,6 +502,7 @@ int main(int argc, char** argv) {
 		SDL_Texture* tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, a.rw, a.rh);
 		if (!a.no_capture) SDL_SetRelativeMouseMode(SDL_TRUE);
 		Hud hud; { int ww, wh; SDL_GetRendererOutputSize(ren, &ww, &wh); hud.init(ren, wh); }
+		std::map<int, SDL_Texture*> icon_tex; // the command menu's icons, per frame and ramp (frame * 4 + ramp)
 		Audio audio; ViewModel vm; bool have_audio = false;
 		if (a.fps) {
 			have_audio = audio.open(); if (!have_audio) std::cerr << "audio: no output device; continuing silently\n";
@@ -526,51 +531,83 @@ int main(int argc, char** argv) {
 		Pick pick; Overlay ov; bool moving = false; int last_move_order = -100;
 		double orb_dist = 56; bool orb_auto = true; const double kOrbitDegPerSec = 24; // --inspect: camera distance, circling on/off
 		bool firing = false, fire_ready = false, enemy_aimed = false; int last_shots = 0, last_hp = -1, pain_plays = 0, death_plays = 0; double flash = 0, pain_cd = 0; bool dead_seen = false;
-		// C: the command wheel (fp_wheel.h): its tree, the target noted when it opened; Build: the building being placed at the
-		// crosshair (None: no placing); the squad new production joins.
-		Wheel wh; Pick wheel_pick; UnitTypes placing = UnitTypes::None; int join_squad = Squads::kBravo;
-		enum : int { kWSupport = 1, kWSquad, kWJoin, kWProduce, kWRemoveLast, kWResearch, kWBuild, kWExpand };
-		auto leaf = [](const std::string& l, int act, int arg) { WheelItem w; w.label = l; w.action = act; w.arg = arg; return w; };
+		// C: the command menu (fp_menu.h): its pages, built for the game; Build: the building being placed at the crosshair
+		// (None: no placing); the squad new production joins.
+		Menu menu; UnitTypes placing = UnitTypes::None; int join_squad = Squads::kBravo;
+		enum : int { kMSupport = 1, kMSquad, kMJoin, kMProduce, kMRemoveLast, kMResearch, kMBuild, kMExpand };
+		auto leaf = [](const std::string& l, int act, int arg, int icon) { MenuItem m; m.label = l; m.action = act; m.arg = arg; m.icon = icon; return m; };
 		auto nice_name = [](std::string n) { for (auto& c : n) if (c == '_') c = ' '; if (!n.empty()) n[0] = (char)std::toupper((unsigned char)n[0]); return n; };
-		auto build_wheel = [&]() {
-			wh.root = WheelItem{}; wh.close(); placing = UnitTypes::None; join_squad = Squads::kBravo;
-			std::vector<WheelItem> support; for (int c = 0; c < Support::kCalls; ++c) support.push_back(leaf(Support::title(c), kWSupport, c));
-			if (!s.director) { wh.root.children = support; return; }
-			WheelItem squads; squads.label = "Squads";
-			for (int q = 0; q < Squads::kSquads; ++q) { WheelItem b; b.label = Squads::name(q);
-				if (q == Squads::kEscort) b.children = {leaf("Follow me", kWSquad, q * 8 + Squads::kFollow), leaf("New units join Escort", kWJoin, q)};
-				else b.children = {leaf("Attack here", kWSquad, q * 8 + Squads::kAttack), leaf("Move here", kWSquad, q * 8 + Squads::kMove), leaf("Hold", kWSquad, q * 8 + Squads::kHold),
-					leaf("Follow me", kWSquad, q * 8 + Squads::kFollow), leaf("Defend the base", kWSquad, q * 8 + Squads::kDefend), leaf(std::string("New units join ") + Squads::name(q), kWJoin, q)};
+		// The game's own name of a tech table entry (stat_txt), without "Terran "; the table's name without stat_txt.
+		auto game_name = [&](const tech::Item& it) {
+			int label = 0; if (s.game) { state_functions& fn = s.game->fn();
+				label = it.kind == tech::Kind::unit ? it.id + 1 : it.kind == tech::Kind::research ? fn.get_tech_type((TechTypes)it.id)->label : fn.get_upgrade_type((UpgradeTypes)it.id)->label; }
+			std::string n = label > 0 ? assets.names().unit(label - 1) : std::string();
+			if (n.empty() || n.rfind("Unit ", 0) == 0) return nice_name(it.name);
+			return n.rfind("Terran ", 0) == 0 ? n.substr(7) : n; };
+		// Its command icon: a unit's id, a research's or upgrade's from OpenBW's types.
+		auto item_icon = [&](const tech::Item& it) { if (it.kind == tech::Kind::unit) return it.id; if (!s.game) return -1;
+			return it.kind == tech::Kind::research ? s.game->fn().get_tech_type((TechTypes)it.id)->icon : s.game->fn().get_upgrade_type((UpgradeTypes)it.id)->icon; };
+		auto build_menu = [&]() {
+			menu.root = MenuItem{}; menu.close(); placing = UnitTypes::None; join_squad = Squads::kBravo;
+			const auto& T = tech::terran(); auto entry = [&](const tech::Item& it, int act) { return leaf(game_name(it), act, (int)(&it - &T[0]), item_icon(it)); };
+			auto page = [](const std::string& l, int icon, std::vector<MenuItem> c) { MenuItem m; m.label = l; m.icon = icon; m.children = std::move(c); return m; };
+			std::vector<MenuItem> support = {leaf(Support::title(Support::kScan), kMSupport, Support::kScan, s.game ? s.game->fn().get_tech_type(TechTypes::Scanner_Sweep)->icon : -1),
+				leaf(Support::title(Support::kDrop), kMSupport, Support::kDrop, (int)UnitTypes::Terran_Dropship), leaf(Support::title(Support::kAirstrike), kMSupport, Support::kAirstrike, (int)UnitTypes::Terran_Wraith)};
+			if (!s.director) { menu.root.children = support; return; }
+			MenuItem produce = page("Produce", (int)UnitTypes::Terran_Barracks, {});
+			for (const char* n : {"marine", "firebat", "medic", "ghost", "vulture", "siege_tank", "goliath", "wraith", "dropship", "science_vessel", "battlecruiser", "valkyrie"}) {
+				produce.children.push_back(entry(*tech::find(n), kMProduce)); produce.children.back().counted = true; }
+			produce.children.push_back(leaf("Remove the last entry", kMRemoveLast, 0, 236));
+			MenuItem research = page("Research", (int)UnitTypes::Terran_Academy, {}), upgrades = page("Upgrades", (int)UnitTypes::Terran_Engineering_Bay, {});
+			for (const auto& it : T) if (it.kind == tech::Kind::research) research.children.push_back(entry(it, kMResearch)); else if (it.kind == tech::Kind::upgrade) upgrades.children.push_back(entry(it, kMResearch));
+			MenuItem squads = page("Squads", (int)UnitTypes::Terran_Marine, {});
+			for (int q = 0; q < Squads::kSquads; ++q) {
+				auto order = [&](const char* l, int o, int icon) { return leaf(l, kMSquad, q * 8 + o, icon); };
+				MenuItem b = page(Squads::name(q), q == Squads::kEscort ? (int)UnitTypes::Hero_Jim_Raynor_Marine : (int)UnitTypes::Terran_Marine, {}), join = leaf(std::string("New units join ") + Squads::name(q), kMJoin, q, (int)UnitTypes::Terran_Barracks);
+				if (q == Squads::kEscort) b.children = {order("Follow me", Squads::kFollow, 233), join};
+				else b.children = {order("Attack here", Squads::kAttack, 230), order("Move here", Squads::kMove, 228), order("Hold", Squads::kHold, 255), order("Follow me", Squads::kFollow, 233), order("Defend the base", Squads::kDefend, (int)UnitTypes::Terran_Bunker), join};
 				squads.children.push_back(b); }
-			WheelItem produce; produce.label = "Produce";
-			for (const char* n : {"marine", "firebat", "medic", "vulture", "siege_tank", "goliath", "wraith", "science_vessel"}) produce.children.push_back(leaf(nice_name(n), kWProduce, (int)(tech::find(n) - &tech::terran()[0])));
-			produce.children.push_back(leaf("Remove last", kWRemoveLast, 0));
-			WheelItem research; research.label = "Research";
-			for (const char* n : {"stim_packs", "u238_shells", "siege_mode", "infantry_weapons", "infantry_armor", "vehicle_weapons", "vehicle_plating", "cloaking_field"}) research.children.push_back(leaf(nice_name(n), kWResearch, (int)(tech::find(n) - &tech::terran()[0])));
-			WheelItem build; build.label = "Build"; build.children = {leaf("Bunker", kWBuild, (int)UnitTypes::Terran_Bunker), leaf("Missile Turret", kWBuild, (int)UnitTypes::Terran_Missile_Turret)};
-			wh.root.children = {squads, produce, research, build, leaf("Expand", kWExpand, 0)};
-			if (s.support) { WheelItem sup; sup.label = "Support"; sup.children = support; wh.root.children.push_back(sup); }
+			MenuItem build = page("Build", 234, {leaf("Bunker", kMBuild, (int)UnitTypes::Terran_Bunker, (int)UnitTypes::Terran_Bunker), leaf("Missile Turret", kMBuild, (int)UnitTypes::Terran_Missile_Turret, (int)UnitTypes::Terran_Missile_Turret)});
+			menu.root.children = {produce, research, upgrades, squads, build, leaf("Expand", kMExpand, 0, (int)UnitTypes::Terran_Command_Center)};
+			if (s.support) menu.root.children.push_back(page("Support", (int)UnitTypes::Terran_Comsat_Station, support));
 		};
-		build_wheel();
+		build_menu();
 		auto support_key = [&](int c) { std::string why = s.support->call(c, pick.gx, pick.gy, pick.ground); cmd.say(why.empty() ? std::string(Support::title(c)) + " called" : why); };
-		auto wheel_choice = [&]() -> int { return wh.choice(); };
-		auto wheel_do = [&](const WheelItem& it, bool shift) {
-			const auto& T = tech::terran(); xy at{(int)wheel_pick.gx, (int)wheel_pick.gy};
+		// Research and upgrades: the level the next entry would be (1 for a research), 0 when there is nothing left to add
+		// (researched or listed; an upgrade's last level reached or listed).
+		auto next_level = [&](const tech::Item& item) -> int {
+			if (!s.game || !s.director) return 0; Game& G = *s.game; int me = G.owner(), listed = 0;
+			for (const auto& e : s.director->entries()) if (e.item == &item) listed = std::max(listed, item.kind == tech::Kind::upgrade ? e.count : 1);
+			if (item.kind == tech::Kind::research) { TechTypes t = (TechTypes)item.id; return listed || G.fn().player_has_researched(me, t) || G.fn().player_is_researching(me, t) || !G.fn().player_tech_available(me, t) ? 0 : 1; }
+			UpgradeTypes u = (UpgradeTypes)item.id; int lvl = std::max(listed, G.st().upgrade_levels[me][u] + (G.st().upgrade_upgrading[me][u] ? 1 : 0)) + 1;
+			return lvl <= G.fn().player_max_upgrade_level(me, u) ? lvl : 0; };
+		// What a menu action does, aimed at the crosshair now; false when it is refused for the aim (the menu stays open).
+		auto menu_do = [&](const MenuItem& it, int count, bool keep) -> bool {
+			const auto& T = tech::terran(); xy at{(int)pick.gx, (int)pick.gy};
 			switch (it.action) {
-				case kWSupport: if (s.support) { std::string why = s.support->call(it.arg, wheel_pick.gx, wheel_pick.gy, wheel_pick.ground); cmd.say(why.empty() ? std::string(Support::title(it.arg)) + " called" : why); } break;
-				case kWSquad: if (s.squads) { int q = it.arg / 8, o = it.arg % 8; if ((o == Squads::kAttack || o == Squads::kMove) && !wheel_pick.ground) { cmd.say("Aim at the floor to give that order"); break; }
+				case kMSupport: if (s.support) { int me = s.game->owner(); bool ready = s.support->charges(me, it.arg) > 0 && s.support->seconds_left(me, it.arg) == 0;
+					if (ready && !pick.ground) { cmd.say("Aim at the floor to call support"); return false; } support_key(it.arg); } break;
+				case kMSquad: if (s.squads) { int q = it.arg / 8, o = it.arg % 8; if ((o == Squads::kAttack || o == Squads::kMove) && !pick.ground) { cmd.say("Aim at the floor to give that order"); return false; }
 					s.squads->order(q, (Squads::Order)o, at); cmd.say(std::string(Squads::name(q)) + ": " + Squads::order_name(o)); } break;
-				case kWJoin: join_squad = it.arg; cmd.say(std::string("New units join ") + Squads::name(it.arg)); break;
-				case kWProduce: if (s.director) { const auto& item = T[(size_t)it.arg]; s.director->add(item.name, wh.count, shift, join_squad);
-					cmd.say(nice_name(item.name) + " x" + std::to_string(wh.count) + (shift ? " (maintain)" : "") + " for " + Squads::name(join_squad)); } break;
-				case kWRemoveLast: if (s.director && !s.director->entries().empty()) { s.director->remove(s.director->entries().size() - 1); cmd.say("Last production entry removed"); } break;
-				case kWResearch: if (s.director) { const auto& item = T[(size_t)it.arg]; int lvl = item.kind == tech::Kind::upgrade ? s.game->st().upgrade_levels[s.game->owner()][(UpgradeTypes)item.id] + 1 : 1;
-					s.director->add(item.name, lvl); cmd.say(nice_name(item.name) + (item.kind == tech::Kind::upgrade ? " level " + std::to_string(lvl) : std::string())); } break;
-				case kWBuild: placing = (UnitTypes)it.arg; cmd.say("Place it with LMB at the crosshair, RMB cancels"); break;
-				case kWExpand: if (s.director) { s.director->expand(); cmd.say("Expanding to the nearest free base"); } break;
+				case kMJoin: join_squad = it.arg; cmd.say(std::string("New units join ") + Squads::name(it.arg)); break;
+				case kMProduce: if (s.director) { const auto& item = T[(size_t)it.arg]; s.director->add(item.name, count, keep, join_squad);
+					cmd.say(game_name(item) + " x" + std::to_string(count) + (keep ? " (maintain)" : "") + " for " + Squads::name(join_squad)); } break;
+				case kMRemoveLast: if (s.director && !s.director->entries().empty()) { s.director->remove(s.director->entries().size() - 1); cmd.say("Last production entry removed"); } break;
+				case kMResearch: if (s.director) { const auto& item = T[(size_t)it.arg]; int lvl = next_level(item);
+					if (!lvl) { cmd.say(game_name(item) + (item.kind == tech::Kind::upgrade ? ": no level left to add" : ": researched or listed already")); break; }
+					s.director->add(item.name, lvl); cmd.say(game_name(item) + (item.kind == tech::Kind::upgrade ? " level " + std::to_string(lvl) : std::string())); } break;
+				case kMBuild: placing = (UnitTypes)it.arg; cmd.say("Place it with LMB at the crosshair, RMB cancels"); break;
+				case kMExpand: if (s.director) { s.director->expand(); cmd.say("Expanding to the nearest free base"); } break;
 			}
-		};
-		std::function<void()> wheel_confirm = [&]() { bool shift = SDL_GetModState() & KMOD_SHIFT; if (const WheelItem* it = wh.confirm()) wheel_do(*it, shift); };
+			return true; };
+		// A key while the menu is open (SDL key code and modifiers): pick, back or close.
+		auto menu_key = [&](SDL_Keycode k, uint16_t mod) {
+			if (k == SDLK_ESCAPE || (k == SDLK_c && menu.numbered() && !menu.counting())) { menu.close(); return; }
+			if (k == SDLK_BACKSPACE) { menu.back(); if (!menu.open) cmd.say("Cancelled"); return; }
+			char c = k >= SDLK_KP_1 && k <= SDLK_KP_9 ? char('1' + (k - SDLK_KP_1)) : k == SDLK_KP_0 ? '0' : (k >= SDLK_0 && k <= SDLK_9) || (k >= SDLK_a && k <= SDLK_z) ? (char)k : 0;
+			if (!c) return;
+			Menu::Pick p = menu.press(c, mod & KMOD_SHIFT);
+			if (p.item && menu_do(*p.item, p.count, p.keep)) menu.close(); };
 		// Build: where the footprint goes (top-left tile under the crosshair) and whether the player can build there.
 		auto placement = [&](xy_t<size_t>& tile) -> bool { if (placing == UnitTypes::None || !pick.ground || !s.game) return false; Game& G = *s.game;
 			const unit_type_t* ut = G.fn().get_unit_type(placing); tile = {(size_t)std::max(0, (int)(pick.gx - ut->placement_size.x / 2 + 16) / 32), (size_t)std::max(0, (int)(pick.gy - ut->placement_size.y / 2 + 16) / 32)};
@@ -675,6 +712,8 @@ int main(int argc, char** argv) {
 
 		// ---- scripted selftest plans ----
 		// --screenshot: frames of the view shown at named steps
+		std::string window_shot; // --screenshot: the next frame's window, HUD and all, is saved there (shot_window)
+		auto shot_window = [&](const char* tag) { if (a.screenshot.empty()) return; std::string f = a.screenshot; size_t dot = f.rfind('.'); f.insert(dot == std::string::npos ? f.size() : dot, tag); window_shot = f; };
 		auto shot = [&](const char* tag) { if (a.screenshot.empty()) return; std::string f = a.screenshot; size_t dot = f.rfind('.'); f.insert(dot == std::string::npos ? f.size() : dot, tag);
 			if (topdown) save_ppm(f, td_fb, td->width(), td->height()); else save_ppm(f, fb, a.rw, a.rh); };
 		// top-down: the mouse to a point of the frame (td px), a click there, a map point's place on the frame
@@ -833,10 +872,10 @@ int main(int argc, char** argv) {
 				st.check(bwgame::format("the director built a Barracks and trained two Marines (%d) by %d:%02d", n, s.frame() / 24 / 60, s.frame() / 24 % 60).c_str(), n >= 2 && s.director->entries().empty()); });
 			K(22.1, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
-		if (skirmish_test) { // skirmish: hero and base; the wheel's rings (Squads, Produce, Build, Expand), a placement, a squad order
+		if (skirmish_test) { // skirmish: hero and base; the command menu's pages (Squads, Produce, Research, Upgrades, Build, Expand), a placement, a squad order
 			auto K = [&](double t, const char* w, std::function<void()> f) { st.plan.push_back({t, w, f}); };
-			auto mv = [](double deg) { const double PI = 3.14159265358979323846; push_motion((int)std::lround(std::cos(deg * PI / 180) * 60), (int)std::lround(std::sin(deg * PI / 180) * 60)); };
-			auto Cdown = [] { push_key(SDL_KEYDOWN, SDL_SCANCODE_C, SDLK_c); }; auto Cup = [] { push_key(SDL_KEYUP, SDL_SCANCODE_C, SDLK_c); };
+			// copied into the steps that use it: they run after this block
+			auto listed = [&s](const char* name) { int n = 0; for (const auto& e : s.director->entries()) n += std::string(e.item->name) == name; return n; };
 			K(0.5, "check start", [&] { int cc = 0, scv = 0; for (unit_t& u : G().st().player_units[G().owner()]) { cc += u.unit_type->id == UnitTypes::Terran_Command_Center; scv += u.unit_type->id == UnitTypes::Terran_SCV; }
 				st.check(bwgame::format("skirmish: your hero (camera on it), a Command Center (%d), SCVs (%d), the director and squads running", cc, scv).c_str(), F_().alive() && v.follow == F_().player() && cc == 1 && scv >= 4 && s.director && s.squads);
 				if (unit_t* h = F_().player()) { G().fn().u_set_status_flag(h, unit_t::status_flag_invincible, true); // out onto open ground, away from the base's buildings
@@ -844,36 +883,60 @@ int main(int argc, char** argv) {
 					for (int k = 0; k < 16; ++k) { xy p{c.x + (int)(std::cos(k * PI / 8) * 360), c.y + (int)(std::sin(k * PI / 8) * 360)};
 						if (p.x > 64 && p.y > 64 && p.x < (int)G().st().game->map_width - 64 && p.y < (int)G().st().game->map_height - 64 && G().fn().is_walkable(p) && G().fn().is_reachable(c, p)) { F_().place(p.x, p.y); break; } } }
 				v.cam.pitch = -a.rh * 0.3; });
-			// Squads > Alpha > New units join Alpha
-			K(0.7, "C", [&] { Cdown(); }); K(0.8, "to Squads", [&] { mv(Wheel::angle(0, 5)); });
-			K(0.9, "open Squads", [&] { push_button(SDL_BUTTON_LEFT); }); K(1.0, "to Alpha", [&] { st.check("LMB on Squads opens its ring", wh.open && wh.depth() == 2 && wh.ring().label == "Squads"); mv(Wheel::angle(1, 3)); });
-			K(1.1, "open Alpha", [&] { push_button(SDL_BUTTON_LEFT); }); K(1.2, "to join", [&] { st.check("then Alpha's ring", wh.depth() == 3 && wh.ring().label == "Alpha"); mv(Wheel::angle(5, 6)); });
-			K(1.3, "C up", [&] { Cup(); }); K(1.4, "check join", [&] { st.check("\"New units join Alpha\": the next production goes to Alpha", !wh.open && join_squad == Squads::kAlpha); });
-			// Produce > Marine x6
-			K(1.5, "C", [&] { Cdown(); }); K(1.6, "to Produce", [&] { mv(Wheel::angle(1, 5)); });
-			K(1.7, "open Produce", [&] { push_button(SDL_BUTTON_LEFT); }); K(1.8, "count", [&] { push_wheel(1); push_wheel(1); mv(Wheel::angle(0, 9)); });
-			K(1.9, "C up", [&] { st.check(bwgame::format("Produce: the mouse wheel sets the count (%d)", wh.count).c_str(), wh.count == 6 && wh.choice() == 0); Cup(); });
-			K(2.0, "check entry", [&] { bool ok = s.director && !s.director->entries().empty(); const auto* e = ok ? &s.director->entries().back() : nullptr;
-				st.check("the list ends with Marine x6 for Alpha", e && std::string(e->item->name) == "marine" && e->count == 6 && e->squad == Squads::kAlpha); });
-			// Squads > Alpha > Attack here
-			K(2.1, "C", [&] { Cdown(); }); K(2.2, "to Squads", [&] { mv(Wheel::angle(0, 5)); }); K(2.3, "open", [&] { push_button(SDL_BUTTON_LEFT); });
-			K(2.4, "to Alpha", [&] { mv(Wheel::angle(1, 3)); }); K(2.5, "open", [&] { push_button(SDL_BUTTON_LEFT); }); K(2.6, "to attack", [&] { mv(Wheel::angle(0, 6)); });
-			K(2.7, "C up", [&] { st.check(bwgame::format("the crosshair was on the floor when the wheel opened (%.0f,%.0f)", wheel_pick.gx, wheel_pick.gy).c_str(), wheel_pick.ground); Cup(); });
-			K(2.8, "check attack", [&] { st.check("Squads > Alpha > Attack here: Alpha's order is attack, at the aimed point", s.squads->order_of(Squads::kAlpha) == Squads::kAttack); });
-			// Build > Bunker: the footprint, a valid spot (turning until there is one), LMB
-			K(2.9, "C", [&] { Cdown(); }); K(3.0, "to Build", [&] { mv(Wheel::angle(3, 5)); }); K(3.1, "open", [&] { push_button(SDL_BUTTON_LEFT); });
-			K(3.2, "to Bunker", [&] { mv(Wheel::angle(0, 2)); }); K(3.3, "C up", [&] { Cup(); });
-			K(3.4, "check placing", [&] { st.check("Build > Bunker: placing a Bunker at the crosshair", placing == UnitTypes::Terran_Bunker); });
+			// C opens it; the mouse still turns the camera; 4 Squads, B Alpha, F "new units join Alpha"
+			static double heading_open = 0;
+			K(0.7, "C", [&] { push_char('c'); });
+			K(0.75, "turn", [&] { st.check("C opens the command menu at its numbered first page", menu.open && menu.numbered() && menu.page().children.size() == 6); heading_open = v.cam.heading; push_motion(80, 0); });
+			K(0.8, "4", [&] { st.check(bwgame::format("the mouse still turns the camera while it is open (%.1f -> %.1f deg)", heading_open, v.cam.heading).c_str(), menu.open && std::fabs(std::remainder(v.cam.heading - heading_open, 360.0)) > 5); push_char('4'); });
+			K(0.85, "b", [&] { st.check("4 opens Squads, lettered", menu.open && menu.page().label == "Squads" && !menu.numbered()); push_char('b'); });
+			K(0.9, "f", [&] { st.check("B opens Alpha", menu.open && menu.depth() == 3 && menu.page().label == "Alpha"); push_char('f'); });
+			K(0.95, "check join", [&] { st.check("F: \"new units join Alpha\", and the menu closes", !menu.open && join_squad == Squads::kAlpha); });
+			// 1 Produce, A Marine, 6
+			K(1.0, "C", [&] { push_char('c'); }); K(1.04, "1", [&] { push_char('1'); });
+			K(1.08, "screenshot", [&] { st.check("1 opens Produce: every Terran unit, then \"remove the last entry\"", menu.open && menu.page().label == "Produce" && menu.page().children.size() == 13); shot_window("_menu"); });
+			K(1.12, "a", [&] { push_char('a'); });
+			K(1.16, "6", [&] { st.check("A (Marine) asks how many", menu.open && menu.counting() && menu.counting()->arg == (int)(tech::find("marine") - &tech::terran()[0])); push_char('6'); });
+			K(1.2, "check entry", [&] { bool ok = s.director && !s.director->entries().empty(); const auto* e = ok ? &s.director->entries().back() : nullptr;
+				st.check("6: the list ends with Marine x6 for Alpha, and the menu closes", !menu.open && e && std::string(e->item->name) == "marine" && e->count == 6 && !e->maintain && e->squad == Squads::kAlpha);
+				st.check(bwgame::format("the menu drew the original icons (%d drawn)", (int)icon_tex.size()).c_str(), !assets.icons() || icon_tex.count((int)UnitTypes::Terran_Marine * 4 + Icons::kReady)); });
+			// 1 Produce, C Medic, Shift+4: keep four
+			K(1.25, "C", [&] { push_char('c'); }); K(1.3, "1", [&] { push_char('1'); }); K(1.35, "c", [&] { push_char('c'); }); K(1.4, "Shift+4", [&] { push_char('4', KMOD_LSHIFT); });
+			K(1.45, "check keep", [&] { const auto* e = s.director->entries().empty() ? nullptr : &s.director->entries().back();
+				st.check("C (Medic), Shift+4: a maintain entry of 4 Medics", e && std::string(e->item->name) == "medic" && e->count == 4 && e->maintain); });
+			// 2 Research, A Stim Packs, twice: the second is refused
+			K(1.5, "C", [&] { push_char('c'); }); K(1.55, "2", [&] { push_char('2'); }); K(1.6, "a", [&] { push_char('a'); });
+			K(1.65, "check stim", [&, listed] { st.check("2 Research, A: Stim Packs is listed", !menu.open && listed("stim_packs") == 1); push_char('c'); });
+			K(1.7, "2", [&] { push_char('2'); }); K(1.75, "a", [&] { push_char('a'); });
+			K(1.8, "check stim again", [&, listed] { st.check(("Stim Packs again is refused (\"" + cmd.msg + "\")").c_str(), !menu.open && listed("stim_packs") == 1 && cmd.msg.find("already") != std::string::npos); });
+			// 3 Upgrades, A Infantry Weapons, twice: levels 1 and 2
+			K(1.85, "C", [&] { push_char('c'); }); K(1.9, "3", [&] { push_char('3'); }); K(1.95, "a", [&] { push_char('a'); });
+			K(2.0, "C", [&] { push_char('c'); }); K(2.05, "3", [&] { push_char('3'); }); K(2.1, "a", [&] { push_char('a'); });
+			K(2.15, "check upgrades", [&] { int l1 = 0, l2 = 0; for (const auto& e : s.director->entries()) if (std::string(e.item->name) == "infantry_weapons") { l1 += e.count == 1; l2 += e.count == 2; }
+				st.check("3 Upgrades, A twice: Infantry Weapons level 1, then level 2", l1 == 1 && l2 == 1); });
+			// 4 Squads, B Alpha, then turn, A "attack here": aimed where the crosshair is at the pick
+			static double ox = 0, oy = 0, px = 0, py = 0;
+			K(2.2, "C", [&] { ox = pick.gx; oy = pick.gy; push_char('c'); }); K(2.25, "4", [&] { push_char('4'); }); K(2.3, "b", [&] { push_char('b'); });
+			K(2.35, "turn", [&] { push_motion(400, 0); });
+			K(2.4, "a", [&] { px = pick.gx; py = pick.gy; st.check(bwgame::format("the crosshair is on the floor (%.0f,%.0f), elsewhere than at the opening (%.0f,%.0f)", px, py, ox, oy).c_str(), pick.ground && std::hypot(px - ox, py - oy) > 32); push_char('a'); });
+			K(2.45, "check attack", [&] { xy t = s.squads->target_of(Squads::kAlpha);
+				st.check(bwgame::format("Alpha attacks at the crosshair at the pick (%d,%d; aimed at %.0f,%.0f)", t.x, t.y, px, py).c_str(), !menu.open && s.squads->order_of(Squads::kAlpha) == Squads::kAttack && std::abs(t.x - (int)px) <= 1 && std::abs(t.y - (int)py) <= 1); });
+			// Esc closes it (the mouse stays captured)
+			static bool cap = false;
+			K(2.5, "C", [&] { push_char('c'); }); K(2.55, "Esc", [&] { cap = captured; st.check("open again", menu.open); push_key(SDL_KEYDOWN, SDL_SCANCODE_ESCAPE, SDLK_ESCAPE); });
+			K(2.6, "check Esc", [&] { st.check("Esc closes the menu, and only the menu", !menu.open && captured == cap); });
+			// 5 Build, A Bunker: the footprint, a valid spot (turning until there is one), LMB
+			K(2.65, "C", [&] { push_char('c'); }); K(2.7, "5", [&] { push_char('5'); }); K(2.75, "a", [&] { push_char('a'); });
+			K(2.8, "check placing", [&] { st.check("5 Build, A: placing a Bunker at the crosshair", !menu.open && placing == UnitTypes::Terran_Bunker); });
 			static bool spot = false;
-			for (int i = 0; i < 18; ++i) K(3.45 + i * 0.05, "aim", [&] { xy_t<size_t> t; bool okp = placement(t); if (!spot && okp) spot = true; if (!spot) v.cam.heading = std::fmod(v.cam.heading + 20, 360.0); });
-			K(4.4, "LMB", [&] { st.check("the footprint turns green on a buildable spot", spot); push_button(SDL_BUTTON_LEFT); });
-			K(4.5, "check placed", [&] { st.check(bwgame::format("LMB places it: the director has the placement (%d)", s.director->placements()).c_str(), placing == UnitTypes::None && s.director->placements() == 1); });
-			// Expand
-			K(4.6, "C", [&] { Cdown(); }); K(4.7, "to Expand", [&] { mv(Wheel::angle(4, 5)); }); K(4.8, "C up", [&] { Cup(); });
-			K(4.9, "check expand", [&] { st.check("Expand: the director is expanding", s.director->expanding());
+			for (int i = 0; i < 18; ++i) K(2.85 + i * 0.05, "aim", [&] { xy_t<size_t> t; bool okp = placement(t); if (!spot && okp) spot = true; if (!spot) v.cam.heading = std::fmod(v.cam.heading + 20, 360.0); });
+			K(3.8, "LMB", [&] { st.check("the footprint turns green on a buildable spot", spot); push_button(SDL_BUTTON_LEFT); });
+			K(3.9, "check placed", [&] { st.check(bwgame::format("LMB places it: the director has the placement (%d)", s.director->placements()).c_str(), placing == UnitTypes::None && s.director->placements() == 1); });
+			// 6 Expand
+			K(4.0, "C", [&] { push_char('c'); }); K(4.05, "6", [&] { push_char('6'); });
+			K(4.15, "check expand", [&] { st.check("6: the director is expanding", !menu.open && s.director->expanding());
 				int me = G().enemy(), queued = 0, scv = G().st().unit_counts[me][UnitTypes::Terran_SCV]; for (unit_t& u : G().st().player_units[me]) if (u.unit_type->id == UnitTypes::Terran_Command_Center) queued += (int)u.build_queue.size();
 				st.check(bwgame::format("the AI plays the other side: its list (%d entries), SCVs in training (%d) or trained (%d)", (int)s.ai->director().entries().size(), queued, scv).c_str(), s.ai && !s.ai->director().entries().empty() && (queued > 0 || scv > 4)); });
-			K(5.0, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
+			K(4.3, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
 		if (mission_test) { // mission plan (the demo mission of tools/parity_maps): hero, message, objectives, timer, the end, restart
 			auto K = [&](double t, const char* w, std::function<void()> f) { st.plan.push_back({t, w, f}); };
@@ -899,17 +962,18 @@ int main(int argc, char** argv) {
 			K(1.2, "1", [&] { st.check(bwgame::format("the crosshair is on the floor (%.0f,%.0f)", pick.gx, pick.gy).c_str(), pick.ground); push_key(SDL_KEYDOWN, SDL_SCANCODE_1, SDLK_1); });
 			K(1.35, "check scan", [&] { st.check(bwgame::format("1 calls a scan there: a Scanner Sweep of yours (%d), no scans left", G().st().unit_counts[G().owner()][UnitTypes::Spell_Scanner_Sweep]).c_str(),
 				G().st().unit_counts[G().owner()][UnitTypes::Spell_Scanner_Sweep] == 1 && s.support->charges(G().owner(), Support::kScan) == 0); });
-			K(1.4, "C down", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_C, SDLK_c); });
+			K(1.4, "C", [&] { push_char('c'); });
 			static double heading_open = 0;
-			K(1.5, "check wheel", [&] { heading_open = v.cam.heading; st.check("holding C opens the command wheel", wh.open); push_motion(-60, 40); });
-			K(1.6, "C up", [&] { st.check("the mouse picks the entry it points at (down-left: airstrike), the camera holds still", wheel_choice() == Support::kAirstrike && v.cam.heading == heading_open);
-				push_key(SDL_KEYUP, SDL_SCANCODE_C, SDLK_c); });
-			K(1.75, "check airstrike", [&] { st.check(bwgame::format("releasing C calls the airstrike (%d calls in progress, %d airstrikes left)", s.support->in_progress(), s.support->charges(G().owner(), Support::kAirstrike)).c_str(),
-				!wh.open && s.support->charges(G().owner(), Support::kAirstrike) == 0 && s.support->in_progress() >= 1); });
-			K(1.8, "C down again", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_C, SDLK_c); });
-			K(1.9, "toward drop", [&] { push_motion(60, 40); });
-			K(2.0, "RMB", [&] { st.check("down-right picks the supply drop", wh.open && wheel_choice() == Support::kDrop); push_button(SDL_BUTTON_RIGHT); });
-			K(2.1, "check cancel", [&] { st.check("RMB closes the wheel without a call (the drop is still there)", !wh.open && s.support->charges(G().owner(), Support::kDrop) == 1); push_key(SDL_KEYUP, SDL_SCANCODE_C, SDLK_c); });
+			K(1.5, "check menu", [&] { heading_open = v.cam.heading; st.check("C opens the command menu: the support calls, numbered as their keys", menu.open && menu.numbered() && menu.page().children.size() == 3); push_motion(-60, 0); });
+			K(1.6, "3", [&] { st.check(bwgame::format("the mouse still turns the camera while it is open (%.1f -> %.1f deg)", heading_open, v.cam.heading).c_str(), menu.open && std::fabs(std::remainder(v.cam.heading - heading_open, 360.0)) > 5);
+				st.check(bwgame::format("the crosshair is still on the floor (%.0f,%.0f)", pick.gx, pick.gy).c_str(), pick.ground); push_char('3'); });
+			K(1.75, "check airstrike", [&] { st.check(bwgame::format("3 calls the airstrike there (%d calls in progress, %d airstrikes left), and the menu closes", s.support->in_progress(), s.support->charges(G().owner(), Support::kAirstrike)).c_str(),
+				!menu.open && s.support->charges(G().owner(), Support::kAirstrike) == 0 && s.support->in_progress() >= 1); });
+			K(1.8, "C again", [&] { push_char('c'); });
+			K(1.85, "screenshot", [&] { shot_window("_menu"); });
+			K(1.9, "Backspace", [&] { st.check("the spent airstrike is drawn grey (its icon in the grey ramp)", menu.open && (!assets.icons() || icon_tex.count((int)UnitTypes::Terran_Wraith * 4 + Icons::kOff)));
+				push_key(SDL_KEYDOWN, SDL_SCANCODE_BACKSPACE, SDLK_BACKSPACE); push_key(SDL_KEYUP, SDL_SCANCODE_BACKSPACE, SDLK_BACKSPACE); });
+			K(2.0, "check cancel", [&] { st.check("Backspace on the first page closes the menu without a call (the drop is still there)", !menu.open && s.support->charges(G().owner(), Support::kDrop) == 1); });
 			K(2.2, "the Zerglings fall", [&] { for (unit_t& u : G().st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Zergling) G().fn().kill_unit(&u); });
 			K(3.8, "check victory", [&] { st.check(bwgame::format("their deaths fire the victory trigger: MISSION COMPLETE, the game stops (frame %d)", s.frame()).c_str(), s.mission->end() == Mission::End::victory && s.done()); shot("_mission"); });
 			K(3.9, "R", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_R, SDLK_r); });
@@ -1054,10 +1118,8 @@ int main(int argc, char** argv) {
 				if (a.selftest_input && ((e.type == SDL_MOUSEMOTION && e.motion.windowID != 0) || ((e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) && e.button.windowID != 0) || (e.type == SDL_MOUSEWHEEL && e.wheel.windowID != 0) || ((e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && e.key.windowID != 0))) continue;
 				const bool input_ok = captured || a.selftest_input;
 				if (e.type == SDL_QUIT) run = false;
-				else if (wh.open && e.type == SDL_MOUSEBUTTONDOWN) { if (e.button.button == SDL_BUTTON_LEFT) wheel_confirm(); else if (e.button.button == SDL_BUTTON_RIGHT) { wh.back(); if (!wh.open) cmd.say("Cancelled"); } }
-				else if (wh.open && e.type == SDL_MOUSEMOTION) { wh.x += e.motion.xrel; wh.y += e.motion.yrel; } // the wheel takes the mouse, the camera holds still
-				else if (wh.open && e.type == SDL_MOUSEWHEEL) { float wy = e.wheel.y ? (float)e.wheel.y : e.wheel.preciseY; if (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) wy = -wy; wh.count = std::max(1, std::min(20, wh.count + (wy > 0 ? 1 : wy < 0 ? -1 : 0))); } // Produce: how many
-				else if (wh.open && e.type == SDL_KEYUP && e.key.keysym.sym == SDLK_c) { keys[e.key.keysym.scancode & (SDL_NUM_SCANCODES - 1)] = false; wheel_confirm(); }
+				else if (menu.open && e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_RIGHT) { menu.back(); if (!menu.open) cmd.say("Cancelled"); } // RMB: back (LMB still fires, the mouse still aims)
+				else if (menu.open && e.type == SDL_KEYDOWN) { if (!e.key.repeat) menu_key(e.key.keysym.sym, e.key.keysym.mod); } // keys go to the menu; key-ups still reach the held-key table
 				else if (placing != UnitTypes::None && e.type == SDL_MOUSEBUTTONDOWN && (e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_RIGHT)) {
 					if (e.button.button == SDL_BUTTON_RIGHT) { placing = UnitTypes::None; cmd.say("Cancelled"); }
 					else { xy_t<size_t> tile; if (placement(tile) && s.director) { s.director->place(placing, tile); cmd.say("Placed: an SCV will build it (after what it needs)"); placing = UnitTypes::None; } else cmd.say("Cannot build there"); } }
@@ -1099,12 +1161,12 @@ int main(int argc, char** argv) {
 						case SDLK_1: if (s.support && !commander) support_key(Support::kScan); else watch_as(1); break;
 						case SDLK_2: if (s.support && !commander) support_key(Support::kDrop); else watch_as(2); break;
 						case SDLK_3: if (s.support && !commander) support_key(Support::kAirstrike); break;
-						case SDLK_c: if ((s.support || s.director) && s.fps && !commander && !topdown && s.fps->alive()) { wh.begin(); wheel_pick = pick; firing = false; placing = UnitTypes::None; } break;
+						case SDLK_c: if ((s.support || s.director) && s.fps && !commander && !topdown && s.fps->alive()) { menu.begin(); placing = UnitTypes::None; } break;
 						case SDLK_g: if (s.fps && !commander && s.fps->mission()) { // Stim Packs
 								if (!s.fps->stim_researched()) cmd.say("Stim Packs are not researched");
 								else if (!s.fps->can_stim()) cmd.say("Stim Packs: not enough HP (it costs 10)");
 								else { s.fps->stim(); cmd.say("Stim Packs"); } } break;
-						case SDLK_r: if (s.net()) { cmd.say("No restart in a multiplayer game"); break; } s.open(assets, a); make_td(); if (s.fps && commander) { commander = false; set_topdown(false); } pick = Pick{}; v.follow = nullptr; watch_slot = -1; /* the old game's units are gone: drop pointers into it */ v.spawn(*s.r); begin_game_view(); acc = 0; moving = false; firing = false; last_shots = 0; last_hp = -1; dead_seen = false; flash = 0; fx.reset(); last_tgt = nullptr; objectives_seen = -1; show_objectives = true; build_wheel(); break;
+						case SDLK_r: if (s.net()) { cmd.say("No restart in a multiplayer game"); break; } s.open(assets, a); make_td(); if (s.fps && commander) { commander = false; set_topdown(false); } pick = Pick{}; v.follow = nullptr; watch_slot = -1; /* the old game's units are gone: drop pointers into it */ v.spawn(*s.r); begin_game_view(); acc = 0; moving = false; firing = false; last_shots = 0; last_hp = -1; dead_seen = false; flash = 0; fx.reset(); last_tgt = nullptr; objectives_seen = -1; show_objectives = true; build_menu(); break;
 						case SDLK_F12: if (topdown) save_ppm(bwgame::format("fp_shot_%03d.ppm", shots++), td_fb, td->width(), td->height()); else save_ppm(bwgame::format("fp_shot_%03d.ppm", shots++), fb, a.rw, a.rh); break;
 						case SDLK_m: if (s.models) { // cycle sprites only -> 3D buildings -> 3D buildings and units
 							static const char* names[3] = {"Models: off (sprites only)", "Models: buildings and minerals", "Models: buildings and units (experimental, not animated)"};
@@ -1133,6 +1195,7 @@ int main(int argc, char** argv) {
 					}
 				}
 			}
+			if (menu.open && (!s.fps || commander || topdown || !s.fps->alive())) menu.close(); // the menu is the hero's, in first person
 			if (s.fps && !commander) s.fps->set_trigger(firing && fire_ready); // the weapon fires only while the trigger is held on a target in range
 			// simulation
 			// Multiplayer: while the other player's game has not caught up (lockstep) the time goes, rather than piling up to be
@@ -1255,7 +1318,7 @@ int main(int argc, char** argv) {
 							size_t a0 = 0; const std::string& o = M.objectives(); for (size_t b = 0; b <= o.size(); ++b) if (b == o.size() || o[b] == '\n') { if (b > a0) { oy += sl; hud.text(dst.x + dst.w - pad, oy, o.substr(a0, b - a0), white, true, true); } a0 = b + 1; } }
 						if (s.support && s.support->any(s.game->owner())) { // the support calls: key, charges, cooldown
 							Support& S = *s.support; int me = s.game->owner(), sy = dst.y + dst.h - pad - sl * 2 - 3 * sl;
-							hud.text(dst.x + dst.w - pad, sy - sl, "Support (C: wheel)", yellow, true, true);
+							hud.text(dst.x + dst.w - pad, sy - sl, "Support (C: menu)", yellow, true, true);
 							for (int c = 0; c < Support::kCalls; ++c) { int n = S.charges(me, c), left = S.seconds_left(me, c);
 								hud.text(dst.x + dst.w - pad, sy + c * sl, bwgame::format("%d  %s  x%d%s", c + 1, Support::title(c), n, left > 0 && n > 0 ? bwgame::format("  (%d s)", left).c_str() : ""), n > 0 && left == 0 ? white : grey, true, true); } }
 						if (!M.unsupported().empty() && s.frame() < 10 * 24) hud.text(dst.x + pad, dst.y + dst.h - pad - lh * 3 - 7 * lh, bwgame::format("This map uses %d trigger kind(s) not supported here; they are skipped (see the console)", (int)M.unsupported().size()), grey, true);
@@ -1321,23 +1384,48 @@ int main(int argc, char** argv) {
 						if (card) { const char* nm = tb == 0 ? "N" : tb == 90 ? "E" : tb == 180 ? "S" : "W"; hud.text_center(x, cy + tick * 2, nm, tb == 0 ? SDL_Color{255, 120, 100, 255} : white, true); if (std::abs(d) <= 7) compass_mark = nm; } }
 					SDL_SetRenderDrawColor(ren, 255, 220, 80, 255); SDL_RenderDrawLine(ren, ccx, cy, ccx, cy + tick * 2 + sl);
 				}
-				if (wh.open) { // the command wheel: the open ring's entries around the centre, the one the mouse points at lit
-					const auto& ring = wh.ring().children; const int n = (int)ring.size(), cx = dst.x + dst.w / 2, cy = dst.y + dst.h / 2, R = dst.h / 5, bwd = dst.w / 8, bh = lh + sl + 8;
-					const double PI = 3.14159265358979323846; int sel = wh.choice(), me = s.game ? s.game->owner() : 0; bool shift = SDL_GetModState() & KMOD_SHIFT;
-					SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-					for (int i = 0; i < n; ++i) { const WheelItem& it = ring[(size_t)i]; double ang = Wheel::angle(i, n) * PI / 180; int x = cx + (int)(std::cos(ang) * R), y = cy + (int)(std::sin(ang) * R);
-						std::string detail; bool ready = true;
-						if (it.action == kWSupport && s.support) { int left = s.support->seconds_left(me, it.arg); ready = s.support->charges(me, it.arg) > 0 && left == 0; detail = bwgame::format("x%d%s", s.support->charges(me, it.arg), left > 0 ? bwgame::format("  %d s", left).c_str() : ""); }
-						else if (it.action == kWProduce) detail = bwgame::format("x%d%s", wh.count, shift ? " maintain" : "");
-						else if (it.branch()) detail = ">";
-						SDL_SetRenderDrawColor(ren, i == sel ? 60 : 15, i == sel ? 90 : 15, i == sel ? 140 : 25, 210); SDL_Rect b{x - bwd / 2, y - bh / 2, bwd, bh}; SDL_RenderFillRect(ren, &b);
-						hud.text_center(x, y - bh / 2 + 4, it.label, ready ? white : grey, true);
-						if (!detail.empty()) hud.text_center(x, y - bh / 2 + 4 + sl, detail, ready ? yellow : grey, true); }
-					SDL_SetRenderDrawColor(ren, 255, 220, 80, 255); double len = std::hypot(wh.x, wh.y), k = len > 1 ? std::min(1.0, R * 0.7 / len) : 0; SDL_RenderDrawLine(ren, cx, cy, cx + (int)(wh.x * k), cy + (int)(wh.y * k));
-					std::string title = wh.depth() > 1 ? wh.ring().label : std::string("Command wheel");
-					if (s.director && wh.depth() > 1 && wh.ring().label == "Produce") title += std::string("   (wheel: how many, Shift: maintain; for ") + Squads::name(join_squad) + ")";
-					hud.text_center(cx, cy - R - bh, title, yellow, true);
-					hud.text_center(cx, cy + R + bh, wheel_pick.ground ? "release C or LMB: open / do it where you aimed   RMB: back" : "aim at the floor before opening the wheel for orders aimed at a spot", grey, true);
+				if (menu.open) { // the command menu: left, below the minimap; per entry its key, icon, name and cost or state
+					const auto& T = tech::terran(); const auto& es = menu.page().children; const int n = (int)es.size(), me = s.game ? s.game->owner() : 0;
+					const Icons* ic = assets.icons(); const double k = std::max(0.75, std::min(2.0, dst.h / 800.0));
+					const int iw = ic ? (int)std::lround(ic->width() * k) : 0, ih = ic ? (int)std::lround(ic->height() * k) : 0, rowh = std::max(ih, sl) + 4;
+					struct Row { std::string key, label, detail; int icon, ramp; bool ready; }; std::vector<Row> rows;
+					auto cost = [](int m, int g) { return g > 0 ? bwgame::format("%d min  %d gas", m, g) : bwgame::format("%d min", m); };
+					for (int i = 0; i < n; ++i) { const MenuItem& it = es[(size_t)i]; Row r{std::string(1, menu.key(i)), it.label, "", it.icon, Icons::kReady, true};
+						if (it.page()) r.detail = ">";
+						if (it.page() && s.squads && menu.depth() == 2 && menu.page().label == "Squads") r.detail = bwgame::format("%d units, %s  >", s.squads->size(i), Squads::order_name(s.squads->order_of(i)));
+						if (it.action == kMSupport && s.support) { int left = s.support->seconds_left(me, it.arg), c = s.support->charges(me, it.arg); r.ready = c > 0 && left == 0; r.detail = bwgame::format("x%d%s", c, left > 0 && c > 0 ? bwgame::format("  ready in %d s", left).c_str() : ""); }
+						else if ((it.action == kMProduce || it.action == kMBuild || it.action == kMExpand) && s.game) { const unit_type_t* ut = s.game->fn().get_unit_type(it.action == kMProduce ? (UnitTypes)T[(size_t)it.arg].id : it.action == kMBuild ? (UnitTypes)it.arg : UnitTypes::Terran_Command_Center); r.detail = cost(ut->mineral_cost, ut->gas_cost); }
+						else if (it.action == kMResearch && s.game) { const tech::Item& item = T[(size_t)it.arg]; int lvl = next_level(item); r.ready = lvl > 0;
+							if (item.kind == tech::Kind::research) { const tech_type_t* tt = s.game->fn().get_tech_type((TechTypes)item.id); r.detail = lvl ? cost(tt->mineral_cost, tt->gas_cost) : "researched or listed"; }
+							else { const upgrade_type_t* ut = s.game->fn().get_upgrade_type((UpgradeTypes)item.id); r.detail = lvl ? bwgame::format("level %d  ", lvl) + cost(ut->mineral_cost_base + ut->mineral_cost_factor * (lvl - 1), ut->gas_cost_base + ut->gas_cost_factor * (lvl - 1)) : "last level reached or listed"; } }
+						else if (it.action == kMRemoveLast && s.director) { r.ready = !s.director->entries().empty(); if (r.ready) r.detail = game_name(*s.director->entries().back().item); }
+						else if (it.action == kMJoin && join_squad == it.arg) r.detail = "(now)";
+						if (menu.counting() == &it) r.ramp = Icons::kChosen; else if (!r.ready) r.ramp = Icons::kOff;
+						rows.push_back(r); }
+					// title, then the entries in as many columns as the height below the minimap needs, then what the keys do
+					std::string title = menu.depth() == 1 ? std::string("Command menu") : menu.page().label;
+					if (menu.depth() == 3) title = "Squads > " + title;
+					if (menu.page().label == "Produce") title += std::string(" (new units join ") + Squads::name(join_squad) + ")";
+					std::string hint = menu.counting() ? menu.counting()->label + ": how many? 1-9, 0 = 10, Shift+number keeps that many   Backspace back"
+						: menu.numbered() ? bwgame::format("1-%d pick   C or Esc close", std::min(9, n)) : bwgame::format("A-%c pick   Backspace or RMB back   Esc close", menu.key(std::min(n, 26) - 1));
+					const int x0 = dst.x + pad, y0 = dst.y + (int)((a.rh / 9 + a.rh / 4) * (double)dst.h / a.rh) + pad, bottom = dst.y + dst.h - pad - lh * 4 - sl;
+					const int per = std::max(1, (bottom - y0 - sl * 2 - 8) / rowh), cols = (n + per - 1) / per, inrow = std::min(n, per);
+					int textw = 0; for (auto& r : rows) textw = std::max(textw, hud.width(r.key + "  " + r.label + "   " + r.detail, true));
+					const int colw = (iw ? iw + 6 : 0) + textw + pad * 2, w = std::max({colw * std::max(1, cols), hud.width(title, true) + pad * 2, hud.width(hint, true) + pad * 2}), h = sl * 2 + 8 + inrow * rowh + 4;
+					SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND); SDL_SetRenderDrawColor(ren, 10, 12, 24, 205); SDL_Rect bg{x0, y0, w, h}; SDL_RenderFillRect(ren, &bg);
+					hud.text(x0 + pad, y0 + 3, title, yellow, true);
+					for (int i = 0; i < n; ++i) { const Row& r = rows[(size_t)i]; int x = x0 + pad + (i / per) * colw, y = y0 + sl + 6 + (i % per) * rowh;
+						SDL_Color kc = r.ramp == Icons::kChosen ? white : r.ready ? yellow : grey, tc = r.ready ? white : grey;
+						if (ic && r.icon >= 0 && r.icon < ic->count()) {
+							SDL_Texture*& t = icon_tex[r.icon * 4 + r.ramp];
+							if (!t) { std::vector<uint32_t> px = ic->rgba(r.icon, r.ramp); t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, ic->width(), ic->height());
+								if (t) { SDL_UpdateTexture(t, nullptr, px.data(), ic->width() * 4); SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND); } }
+							if (t) { SDL_Rect d{x, y + (rowh - ih) / 2, iw, ih}; SDL_RenderCopy(ren, t, nullptr, &d); } }
+						int tx = x + (iw ? iw + 6 : 0), ty = y + (rowh - sl) / 2;
+						hud.text(tx, ty, r.key, kc, true); int lx = tx + hud.width("W  ", true);
+						hud.text(lx, ty, r.label, tc, true);
+						if (!r.detail.empty()) hud.text(lx + hud.width(r.label + "   ", true), ty, r.detail, r.ready ? yellow : grey, true); }
+					hud.text(x0 + pad, y0 + h - sl - 2, hint, grey, true);
 				}
 				if (placing != UnitTypes::None && s.game && !topdown) { // the footprint at the crosshair: green where it can go, red where not
 					xy_t<size_t> tile; bool ok = placement(tile); const unit_type_t* ut = s.game->fn().get_unit_type(placing);
@@ -1351,7 +1439,8 @@ int main(int argc, char** argv) {
 					if (topdown && s.live()) L = {"LMB select (drag: a box of your units)   RMB order the selection", "T worker   Y combat unit   B supply at the mouse   X stop   E into the selected unit", "WASD / arrows / the window edge scroll   wheel zoom   MMB drag   minimap: click to move, RMB to order", std::string("V first person") + (s.fps ? "   F your hero" : "")};
 					else if (topdown) L = {"LMB follow a unit   WASD / arrows / edge scroll   wheel zoom   MMB drag   minimap click", s.watch ? "1 / 2 a player's eyes   0 all of it   P pause   = / - speed" : "TAB next unit   F free   P pause   = / - speed   R restart", "V first person"};
 					else if (s.fps && !commander) L = {s.fps->direct() ? "WASD walk (free movement: walk and shoot at once)" : "WASD move (StarCraft move orders; the hero stands still to shoot)", "Mouse aim   LMB (hold) fire   RMB walk to the crosshair", s.net() ? "F command your base from above (your hero fights on its own)" : "V / F command from above (the hero fights on its own)   F back into it", s.net() ? "Q leave the game (the other player wins)" : "R restart   P pause   = / - speed"};
-					if (s.mission && !topdown && !commander) { L.push_back("1 / 2 / 3 scan / supply drop / airstrike at the crosshair   hold C: the command wheel   G Stim Packs"); L.push_back("O the mission's objectives"); }
+					if (s.mission && !topdown && !commander) { L.push_back("1 / 2 / 3 scan / supply drop / airstrike at the crosshair   C the command menu   G Stim Packs"); L.push_back("O the mission's objectives"); }
+					if (s.director && s.fps && !topdown && !commander) L.push_back("C the command menu: 1-9 a page, A-Z an entry, a number how many (Shift keeps that many), Backspace / RMB back, Esc close");
 					else if (s.inspecting) L = {"Mouse / A / D turn around the unit   W / S / wheel distance", "Space stop the circling   Up / Down eye height   R reset"};
 					else if (s.live()) L = {"LMB select under the crosshair (Shift adds)   RMB order (move, attack, gather, rally)", "E possess / release the selected unit (WASD drives it)   TAB next unit   F free camera", "T worker   Y combat unit   B supply at the crosshair   X stop", s.net() ? "F back to your hero   V from above" : "P pause   = / - speed   R restart   V top-down"};
 					else L = {"WASD fly (Shift faster)   TAB follow the next unit   F free camera", s.watch ? "1 / 2 a player's eyes   0 all of it" : "R restart", "P pause   = / - speed   V top-down"};
@@ -1374,6 +1463,10 @@ int main(int argc, char** argv) {
 					+ "  WASD/edge scroll  wheel zoom  V first person" + (s.fps ? "  F your hero" : ""), grey, true, true);
 				else hud.text(dst.x + dst.w - pad, dst.y + dst.h - pad - sl, (std::string(s.net() ? (commander ? "LMB select  RMB order  E possess  T worker  Y combat  B supply  X stop  F back to your hero" : "WASD move  Mouse aim  LMB (hold) fire  RMB move here  F command your base") : s.fps ? "WASD move  Mouse aim  LMB (hold) fire  RMB move here  R restart  P pause  V from above" : s.inspecting ? "Mouse/A/D turn around  W/S/wheel distance  Space circling  Up/Down eye  R reset" : s.live() ? "LMB select  RMB order  E possess  T worker  Y combat  B supply  X stop  F free  P pause" : s.watch ? "1 / 2 a player's eyes  0 all  TAB follow  F free  P pause  =/- speed  R restart" : "TAB follow  F free  P pause  =/- speed  R restart") + (s.models ? "  M models" : "") + (assets.eyelevel_count() ? "  L eye-level" : "") + (s.fps ? "" : "  V top-down") + "  H help"), grey, true, true);
 			}
+			if (!window_shot.empty()) { // the window as shown, HUD and all (self-tests: the command menu)
+				int ow, oh; SDL_GetRendererOutputSize(ren, &ow, &oh); std::vector<uint32_t> px((size_t)ow * oh);
+				if (SDL_RenderReadPixels(ren, nullptr, SDL_PIXELFORMAT_ARGB8888, px.data(), ow * 4) == 0) save_ppm(window_shot, px, ow, oh);
+				window_shot.clear(); }
 			SDL_RenderPresent(ren);
 			if (a.no_vsync) { // soft cap around 240 fps so the uncapped path does not burn the CPU
 				double target = 1.0 / 240.0, elapsed = std::chrono::duration<double>(Clock::now() - now).count();
@@ -1395,6 +1488,7 @@ int main(int argc, char** argv) {
 			std::cout << (rc ? "SELFTEST-INPUT FAILED" : "SELFTEST-INPUT PASSED") << "\n";
 		}
 		if (!assets.missing_images().empty()) { std::cerr << "missing HD sprites (drawn as flat boxes): anim/main_NNN.anim for image ids:"; for (int id : assets.missing_images()) std::cerr << " " << id; std::cerr << "\n"; }
+		for (auto& t : icon_tex) if (t.second) SDL_DestroyTexture(t.second);
 		SDL_DestroyTexture(td_tex); SDL_DestroyTexture(tex); SDL_DestroyRenderer(ren); SDL_DestroyWindow(win); SDL_Quit();
 		return rc;
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }

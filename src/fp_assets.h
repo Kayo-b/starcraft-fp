@@ -2,6 +2,7 @@
 #pragma once
 #include "bwgame.h"
 #include "dir_loader.h"
+#include "fp_icons.h"
 #include <cstring>
 #include <cctype>
 #include <fstream>
@@ -304,6 +305,15 @@ public:
 		return it->second->ok ? it->second.get() : nullptr;
 	}
 
+	// The command icons (fp_icons.h), loaded once; nullptr when unit/cmdicons/cmdicons.grp or game/ticon.pcx is not in the
+	// data directory (tools/casc_get.cjs extracts them; README) or is malformed: the command menu is then text only.
+	const Icons* icons() {
+		if (!icons_loaded_) { icons_loaded_ = true;
+			try { a_vector<uint8_t> grp, pcx; files_(grp, "unit/cmdicons/cmdicons.grp"); files_(pcx, "game/ticon.pcx");
+				icons_.load(std::vector<uint8_t>(grp.begin(), grp.end()), std::vector<uint8_t>(pcx.begin(), pcx.end())); } catch (const std::exception&) {} }
+		return icons_.ok() ? &icons_ : nullptr;
+	}
+
 	// Lookup only (never loads), so it is safe to call from render threads after update_units() preloaded the sprites.
 	const AnimSprite* sprite_cached(int image_id) const {
 		if (auto a = alias_.find(image_id); a != alias_.end()) image_id = a->second;
@@ -324,6 +334,7 @@ private:
 	std::map<int, std::unique_ptr<SdTiles>> sd_;
 	std::map<int, std::unique_ptr<CreepEdges>> creep_;
 	NameTable names_; bool names_loaded_ = false; std::set<int> missing_;
+	Icons icons_; bool icons_loaded_ = false;
 	std::map<int, int> alias_; std::vector<int> grp_first_; bool grp_loaded_ = false; // anim_of
 public:
 	// Image ids whose anim/main_NNN.anim was missing or unreadable (those units draw as flat player-coloured boxes).

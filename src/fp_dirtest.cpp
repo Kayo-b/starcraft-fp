@@ -1,9 +1,12 @@
 // Headless tests of the production director (fp_director.h) and the Terran tech table (fp_techtree.h): the table agrees
 // with OpenBW's own rules, and from the melee start the director runs the economy, builds tech paths, keeps its list's
-// order and modes, places buildings with room around them, expands, and puts the player's selection back.
+// order and modes, places buildings with room around them, expands, and puts the player's selection back. Also the
+// command menu's model (fp_menu.h) and its icons (fp_icons.h).
 //
 //   fp_dirtest DATA_DIR MAP.scm
+#include "fp_assets.h"
 #include "fp_director.h"
+#include "fp_menu.h"
 #include "fp_squads.h"
 #include <iostream>
 #include <memory>
@@ -161,6 +164,43 @@ int main(int argc, char** argv) {
 			for (auto& e : d.entries()) std::cout << "entry " << e.item->name << " " << e.status << "\n"; }
 		  check(bt.x && at_tile(U::Terran_Bunker, bt) && have(*g, U::Terran_Barracks, false), "a Bunker placed by hand goes up on its tile, after the Barracks it needs");
 		  check(tt.x && at_tile(U::Terran_Missile_Turret, tt) && have(*g, U::Terran_Engineering_Bay, false), "a Missile Turret placed by hand goes up on its tile, after an Engineering Bay"); }
+		// The command icons (fp_icons.h): the game's GRP in its yellow, grey and white ramps; malformed files refused.
+		std::cout << "command icons\n";
+		{ Assets assets(data_dir); const Icons* ic = assets.icons();
+		  if (!ic) check(false, "the command icons load (unit/cmdicons/cmdicons.grp and game/ticon.pcx in the data directory; README)");
+		  else {
+			check(ic->count() == 390 && ic->width() == 36 && ic->height() == 34, bwgame::format("390 frames of 36x34 (%d of %dx%d)", ic->count(), ic->width(), ic->height()));
+			std::vector<uint32_t> y = ic->rgba(0, Icons::kReady), gr = ic->rgba(0, Icons::kOff); int opaque = 0, outside = 0, grey = 0;
+			for (size_t i = 0; i < y.size(); ++i) if (y[i] >> 24) { ++opaque; int r = y[i] >> 16 & 255, g = y[i] >> 8 & 255, b = y[i] & 255; if (!(r >= b && g >= b) && (r | g | b)) ++outside;
+				int R = gr[i] >> 16 & 255, G = gr[i] >> 8 & 255, B = gr[i] & 255; if (std::abs(R - G) <= 24 && std::abs(G - B) <= 24) ++grey; }
+			check(opaque > 600 && outside == 0, bwgame::format("the Marine's icon (frame 0): %d opaque pixels, all yellow or dark (%d are not)", opaque, outside));
+			check(grey == opaque, bwgame::format("and in the grey ramp all grey (%d of %d)", grey, opaque));
+			check(ic->rgba(390, 0).empty() && ic->rgba(0, 9).empty(), "a frame or ramp that does not exist gives nothing");
+			a_vector<uint8_t> grp, pcx; assets.files()(grp, "unit/cmdicons/cmdicons.grp"); assets.files()(pcx, "game/ticon.pcx");
+			std::vector<uint8_t> G(grp.begin(), grp.end()), P(pcx.begin(), pcx.end()); Icons t;
+			check(t.load(G, P), "the files load again");
+			check(!t.load(std::vector<uint8_t>(G.begin(), G.begin() + (long)G.size() / 2), P) && !t.ok(), "a GRP cut in half is refused");
+			check(!t.load(G, std::vector<uint8_t>(P.begin(), P.end() - 100)), "a PCX without its palette is refused");
+			std::vector<uint8_t> bad = G; bad[6 + 8 * 3 + 2] = 200; check(!t.load(bad, P), "a frame wider than the GRP is refused"); } }
+
+		// The command menu's model (fp_menu.h): digits on the first page, letters below; counts; back and close.
+		std::cout << "command menu\n";
+		{ Menu m; auto leaf = [](const char* l, int a, bool counted = false) { MenuItem i; i.label = l; i.action = a; i.counted = counted; return i; };
+		  MenuItem produce; produce.label = "Produce"; produce.children = {leaf("Marine", 1, true), leaf("Firebat", 2, true), leaf("Remove last", 3)};
+		  MenuItem squads; squads.label = "Squads"; MenuItem alpha; alpha.label = "Alpha"; alpha.children = {leaf("Attack here", 10), leaf("Move here", 11)}; squads.children = {alpha};
+		  m.root.children = {produce, squads, leaf("Expand", 20)};
+		  m.begin(); check(m.open && m.numbered() && m.key(0) == '1' && m.key(2) == '3', "the first page is numbered");
+		  check(!m.press('a', false).item && m.depth() == 1 && !m.press('4', false).item && m.depth() == 1, "letters, and numbers past the entries, pick nothing on it");
+		  Menu::Pick p = m.press('3', false); check(p.item && p.item->action == 20 && m.open, "a number does its action (Expand), and the menu stays open for the caller to close");
+		  m.close(); m.begin(); m.press('2', false); check(m.depth() == 2 && !m.numbered() && m.key(0) == 'A' && m.page().label == "Squads", "a number opens its page, lettered");
+		  m.press('a', false); p = m.press('A', false); check(m.depth() == 3 && p.item && p.item->action == 10, "letters in either case: Squads, Alpha, attack here");
+		  m.close(); m.begin(); m.press('1', false); p = m.press('a', false);
+		  check(!p.item && m.counting() && m.counting()->label == "Marine", "a counted entry waits for its count");
+		  check(!m.press('b', false).item && m.counting(), "a letter is no count");
+		  p = m.press('6', false); check(p.item && p.item->action == 1 && p.count == 6 && !p.keep, "a digit is the count (Marine x6)");
+		  m.close(); m.begin(); m.press('1', false); m.press('b', false); p = m.press('0', true); check(p.item && p.item->action == 2 && p.count == 10 && p.keep, "0 is ten, Shift keeps that many");
+		  m.close(); m.begin(); m.press('1', false); m.press('a', false); m.back(); check(m.open && !m.counting() && m.depth() == 2, "back leaves the count");
+		  m.back(); check(m.open && m.depth() == 1, "then goes one page back"); m.back(); check(!m.open, "and closes on the first page"); }
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "DIRTEST FAILED" : "DIRTEST PASSED") << "\n";
 	return failures ? 1 : 0;

@@ -418,7 +418,11 @@ private:
 		if (o != Orders::PlayerGuard && o != Orders::Guard && o != Orders::Stop && o != Orders::Nothing) g_.fn().issue_order(p, false, g_.fn().get_order_type(Orders::Stop), {});
 		move_step(h.m, p);
 		xy at{h.m.x >> 8, h.m.y >> 8};
-		if (p->sprite->position != at) g_.fn().move_unit(p, at); // also when OpenBW pushed it: the position is ours
+		if (p->sprite->position != at) { // also when OpenBW pushed it: the position is ours
+			size_t was = g_.fn().tile_index(p->sprite->position); g_.fn().move_unit(p, at);
+			// on a new tile the hero's sight goes with it, as OpenBW's own movement does (finish_unit_movement); move_unit
+			// reveals nothing, which left the fog to OpenBW's refresh every 100 frames
+			if (g_.fn().tile_index(p->sprite->position) != was) g_.fn().refresh_unit_vision(p); }
 		bool walking = h.m.vx != 0 || h.m.vy != 0;
 		if (walking && g_.frame() - h.shot_frame > 8) { // face the way it walks (after a shot: the target, for a moment)
 			direction_t d = g_.fn().xy_direction(xy{h.m.vx, h.m.vy});
