@@ -2,12 +2,15 @@
 // (attack here, move here, hold, follow me, defend the base). Units made for a production entry join its squad (the
 // director's callback); any other combat unit of the player joins Bravo, which starts on "defend the base". Orders go out
 // as the player's ordinary commands, to every member in selections of up to 12, from the player's own game; the selection
-// is put back afterwards.
+// is put back afterwards. In a mission (mission_squad, raynor-squad) the hero's squad is Alpha: the units the map puts in
+// "FP Squad", following the hero from the start and taking every order; nobody else joins on their own.
 #pragma once
 #include "fp_fps.h"
 #include "fp_game.h"
+#include "fp_mission.h"
 #include <array>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -23,6 +26,8 @@ public:
 
 	Squads(Game& g, Fps* f, int player = -1) : g_(g), f_(f), me_(player < 0 ? g.owner() : player) { orders_[kEscort] = {kFollow, {0, 0}, true}; orders_[kAlpha] = {kDefend, {0, 0}, true}; orders_[kBravo] = {kDefend, {0, 0}, true}; }
 
+	// Whether the player's other combat units join Bravo on their own (the multiplayer game; off in a mission).
+	void set_auto_join(bool on) { auto_join_ = on; }
 	void join(unit_t* u, int squad) { if (u && squad >= 0 && squad < kSquads) { member_[uid(u)] = squad; fresh_.push_back(uid(u)); } }
 	void order(int squad, Order o, xy at) { if (squad < 0 || squad >= kSquads) return; if (squad == kEscort) o = kFollow; orders_[squad] = {o, at, true}; }
 	int squad_of(unit_t* u) const { auto it = member_.find(uid(u)); return it == member_.end() ? -1 : it->second; }
@@ -36,7 +41,7 @@ public:
 		const int now = g_.frame(); if (now % kEvery) return;
 		std::vector<unit_t*> sel = g_.selection_of(me_); issued_ = false;
 		for (auto it = member_.begin(); it != member_.end();) { unit_t* u = by_id(it->first); if (!u || g_.fn().unit_dying(u) || u->owner != me_) it = member_.erase(it); else ++it; }
-		for (unit_t& u : g_.st().player_units[me_]) if (combat(&u) && !member_.count(uid(&u))) join(&u, kBravo);
+		if (auto_join_) for (unit_t& u : g_.st().player_units[me_]) if (combat(&u) && !member_.count(uid(&u))) join(&u, kBravo);
 		unit_t* hero = f_ ? f_->hero(me_) : nullptr;
 		for (int s = 0; s < kSquads; ++s) {
 			Ord& o = orders_[s]; std::vector<unit_t*> all = members(s); if (all.empty()) { o.pending = false; continue; } // nobody to tell: newcomers get the standing order
@@ -65,7 +70,7 @@ private:
 	Game& g_; Fps* f_; int me_;
 	std::map<uint32_t, int> member_; std::vector<uint32_t> fresh_;
 	std::array<Ord, kSquads> orders_{};
-	bool issued_ = false;
+	bool issued_ = false, auto_join_ = true;
 
 	uint32_t uid(const unit_t* u) const { return u ? g_.fn().get_unit_id(const_cast<unit_t*>(u)).raw_value : 0; }
 	unit_t* by_id(uint32_t id) { return g_.fn().get_unit(unit_id((uint16_t)id)); }
@@ -76,6 +81,18 @@ private:
 		UnitTypes t = u->unit_type->id; if (t == UnitTypes::Spell_Scanner_Sweep || t == UnitTypes::Spell_Dark_Swarm || t == UnitTypes::Spell_Disruption_Web || t == UnitTypes::Terran_Nuclear_Missile) return false;
 		return true;
 	}
+public:
+	bool is_combat(unit_t* u) { return combat(u); }
 };
+
+// A mission's squad (raynor-squad): the local player's combat units standing in the location "FP Squad" when the mission
+// starts join Alpha, which follows the hero (and takes every order: follow, attack, move, hold); no other unit joins on its
+// own. nullptr if the map has no "FP Squad" or nobody of the player's is in it.
+inline std::unique_ptr<Squads> mission_squad(Game& g, Fps& f, const Mission& m) {
+	int id = m.location_id("FP Squad"); if (!id || id > (int)g.st().locations.size()) return nullptr;
+	auto sq = std::make_unique<Squads>(g, &f); sq->set_auto_join(false); sq->order(Squads::kAlpha, Squads::kFollow, {0, 0}); int n = 0;
+	for (unit_t* u : g.fn().find_units(g.st().locations[id - 1].area)) if (u->owner == g.owner() && sq->is_combat(u)) { sq->join(u, Squads::kAlpha); ++n; }
+	return n ? std::move(sq) : nullptr;
+}
 
 } // namespace fp

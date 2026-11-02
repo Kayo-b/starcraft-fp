@@ -102,7 +102,7 @@ public:
 	// Stim Packs (G), StarCraft's own ability on the hero alone: needs the research and more than 10 HP, costs 10 HP, and while
 	// it lasts the hero's shots cool down in half the time and its free-movement top speed is half again. A command.
 	bool can_stim() { unit_t* p = player(); return p && !g_.fn().unit_dying(p) && g_.fn().unit_can_use_tech(p, g_.fn().get_tech_type(TechTypes::Stim_Packs)) && p->hp > fp8::integer(10); }
-	bool stim_researched() { unit_t* p = player(); return p && g_.fn().player_has_researched(p->owner, TechTypes::Stim_Packs); }
+	bool stim_researched() { unit_t* p = player(); return p && g_.fn().unit_can_use_tech(p, g_.fn().get_tech_type(TechTypes::Stim_Packs)); } // researched, or a hero (Raynor needs none)
 	bool stimmed() { unit_t* p = player(); return p && p->stim_timer > 0; }
 	void stim() { ActionWriter m; m.u8(Game::kChanFps).u8(kMsgStimCall); g_.custom(m); }
 	// The Ghost (ghost-spec-ops): a hero that is a Ghost (Terran_Ghost, Kerrigan, Stukov, Duran) cloaks with Personnel

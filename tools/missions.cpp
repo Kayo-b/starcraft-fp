@@ -20,6 +20,8 @@ int main(int argc, char** argv) {
 		fp::chk::Scenario sc; std::string why;
 		if (!fp::outpost_raid(data, base_map, sc, why)) { std::cerr << "Outpost Raid: " << why << "\n"; return 1; }
 		fp::chk::write_scm(out + "/fp outpost raid.scm", sc); check(out + "/fp outpost raid.scm");
+		if (!fp::raynors_raiders(data, base_map, sc, why)) { std::cerr << "Raynor's Raiders: " << why << "\n"; return 1; }
+		fp::chk::write_scm(out + "/fp raynor's raiders.scm", sc); check(out + "/fp raynor's raiders.scm");
 		int ax, ay, bx, by;
 		if (!fp::parity_spots(data, base_map, ax, ay, bx, by)) { std::cerr << "demo: no open spots\n"; return 1; }
 		{ fp::MapProbe probe(data, base_map); int zx = ax + 2 * (bx - ax), zy = ay + 2 * (by - ay); // the Zerglings out of each other's sight at the start
