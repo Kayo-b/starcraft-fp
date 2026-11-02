@@ -23,18 +23,22 @@ each); damage starts at 100. A directive replaces the value it names. Verified b
 - **THEN** the hero is at full HP
 
 ### Requirement: Stim Packs
-G SHALL use Stim Packs on the hero when its unit can (a Marine or Firebat), under StarCraft's rule: the player has
-researched Stim Packs and the hero has more than 10 HP. It costs 10 HP and lasts as long as StarCraft's stim. While
-stimmed, the hero's shots cool down in half the time and its free-movement top speed is 1.5 times its normal one. G
-without the research says so. For a Ghost hero, G cloaks instead (Requirement: Ghost cloak). Verified by `fp_trigtest`.
+For a Marine or Firebat hero, G SHALL use Stim Packs under StarCraft's rule (the research, or a hero unit; more than
+10 HP). It costs 10 HP and lasts as long as StarCraft's stim. While stimmed, the hero's shots cool down in half the time
+and its free-movement top speed is 1.5 times its normal one. G without the research says so. Verified by `fp_trigtest`
+and the squad mission's window self-test.
 
 #### Scenario: Stimmed
 - **WHEN** a Marine hero with Stim Packs researched and 40 HP presses G
 - **THEN** it has 30 HP, it is stimmed, and its top speed and fire rate go up while the stim lasts
 
 #### Scenario: Not researched
-- **WHEN** the player has not researched Stim Packs and presses G
+- **WHEN** the player has not researched Stim Packs and the hero is a plain Marine pressing G
 - **THEN** nothing happens and the HUD says Stim Packs are not researched
+
+#### Scenario: A hero needs no research
+- **WHEN** Jim Raynor presses G in a mission without the research
+- **THEN** he is stimmed
 
 ### Requirement: Ghost cloak
 For a mission hero that is a Ghost (Terran_Ghost, Sarah Kerrigan, Alexei Stukov, Samir Duran), G SHALL cloak it and G
