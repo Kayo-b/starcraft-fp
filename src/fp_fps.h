@@ -122,6 +122,15 @@ public:
 	void scope(bool on) { if (on == scope_sent_) return; scope_sent_ = on; ActionWriter m; m.u8(Game::kChanFps).u8(kMsgScope).u8(on ? 1 : 0); g_.custom(m); }
 	bool scope_wanted() const { return scope_sent_; }                                        // the last request (the view)
 	bool scoped(int slot) const { return slot >= 0 && slot < 8 && heroes_[slot].scoped; } // the simulation's state
+	// A Zerg hero that can burrow (a Hydralisk, Zergling, Hunter Killer, Devouring One; heroes need no research) burrows
+	// and unburrows with G (zerg-protoss-start), StarCraft's own Burrowing: hidden from all but detectors, and it can
+	// neither move nor shoot while burrowed. A command, on the hero alone.
+	bool can_burrow() { unit_t* p = player(); return p && !g_.fn().unit_dying(p) && g_.fn().unit_can_use_tech(p, g_.fn().get_tech_type(TechTypes::Burrowing)); }
+	bool burrowed() { unit_t* p = player(); return p && underground(p); }
+	void burrow(bool on) { ActionWriter m; m.u8(Game::kChanFps).u8(kMsgBurrow).u8(on ? 1 : 0); g_.custom(m); }
+	// Shields (a Protoss hero): what it has and can have.
+	int player_shields() { unit_t* p = player(); return p && p->unit_type->has_shield ? (int)p->shield_points.integer_part() : 0; }
+	int player_max_shields() { unit_t* p = player(); return p && p->unit_type->has_shield ? (int)p->unit_type->shield_points : 0; }
 	// fp_support.h: its command kind is handed over here, and its state goes into the FPS layer's hash.
 	enum : uint8_t { kMsgSupportCall = 7, kMsgStimCall = 8 };
 	std::function<void(int, data_loading::data_reader_le&)> on_support;
@@ -172,7 +181,7 @@ public:
 		// The target may come from the previous rendered frame; the simulation can have killed it since, and OpenBW rejects orders
 		// on dead targets (it throws), so check at the moment of use.
 		if (!target || g_.fn().unit_dead(target) || g_.fn().unit_dying(target)) return ShotResult::none;
-		unit_t* p = player(); if (!p || !is_enemy(target)) return ShotResult::none;
+		unit_t* p = player(); if (!p || !is_enemy(target) || underground(p)) return ShotResult::none;
 		if (cooldown(p) > kHold) return ShotResult::none; // kHold is our artificial no-auto-fire floor, not a real cooldown
 		if (g_.frame() < busy_until_) return target == pending_target_ ? ShotResult::hit : ShotResult::none; // a command is on its way
 		const weapon_type_t* w = weapon_for(p, target);
@@ -216,7 +225,7 @@ public:
 	// hero, so it ends up exactly there unless the hero dies first. False when not in free movement.
 	bool view_position(double ahead, double& x, double& y) {
 		const Hero& h = heroes_[g_.owner()]; unit_t* p = g_.fn().get_unit(h.id);
-		if (!direct_ || !p || h.trigger == kTriggerFree || h.was_free || g_.fn().unit_dying(p)) return false;
+		if (!direct_ || !p || h.trigger == kTriggerFree || h.was_free || g_.fn().unit_dying(p) || underground(p)) return false;
 		Mover m = h.m; int now = g_.frame(), last = now + (g_.net() ? g_.latency() : 1);
 		int px = m.x, py = m.y;
 		predicting_ = true; view_unit_block_ = false;
@@ -269,11 +278,11 @@ public:
 	bool view_blocked_by_unit() const { return view_unit_block_; }
 
 private:
-	enum : uint8_t { kMsgTrigger = 1, kMsgMiss = 2, kMsgMove = 3, kMsgGoal = 4, kMsgHalt = 5, kMsgShoot = 6, kMsgCloak = 9, kMsgScope = 10 };
+	enum : uint8_t { kMsgTrigger = 1, kMsgMiss = 2, kMsgMove = 3, kMsgGoal = 4, kMsgHalt = 5, kMsgShoot = 6, kMsgCloak = 9, kMsgScope = 10, kMsgBurrow = 11 };
 	// Free movement state of one hero: position (1/256 px), velocity (1/256 px per frame), input direction (OpenBW
 	// direction units, 0 = north, 64 = east; -1 = none), walk target (px).
 	struct Mover { int x = 0, y = 0, vx = 0, vy = 0, dir = -1; bool goal = false; int gx = 0, gy = 0; };
-	struct Hero { unit_id id{}; int trigger = kTriggerUp; int respawn_at = -1; Mover m; bool walking = false, was_free = false, scoped = false; int shot_frame = -100; };
+	struct Hero { unit_id id{}; int trigger = kTriggerUp; int respawn_at = -1; Mover m; bool walking = false, was_free = false, scoped = false, surface = false; int shot_frame = -100; };
 	// A movement command of the local player, sent but maybe not applied yet (frame: the one whose step applies it).
 	struct Input { int frame; int kind, a, b; };
 
@@ -289,6 +298,7 @@ private:
 			}
 			return;
 		}
+		if (h.surface && g_.fn().u_burrowed(p)) { h.surface = false; g_.fn().unburrow_unit(p); }
 		if (direct_) steer(h, p);
 		else if (s == g_.owner() && cooldown(p) > last_cooldown_ && cooldown(p) > kHold) ++shots; // a real attack, not our hold
 		if (direct_ ? h.trigger != kTriggerFree : h.trigger == kTriggerUp) { if (p->ground_weapon_cooldown < kHold) p->ground_weapon_cooldown = kHold; if (p->air_weapon_cooldown < kHold) p->air_weapon_cooldown = kHold; }
@@ -314,7 +324,7 @@ private:
 		else if (kind == kMsgShoot) { // direct mode: the shot lands now; the target may have died, walked out of range or cloaked since
 			unit_t* t = g_.fn().get_unit(unit_id((uint16_t)r.get<uint16_t>()));
 			unit_t* p = g_.fn().get_unit(h.id);
-			if (!p || h.trigger == kTriggerFree || g_.fn().unit_dying(p) || !targetable(t) || !g_.hostile(slot, t->owner) || g_.fn().unit_is_undetected(t, slot)) return;
+			if (!p || h.trigger == kTriggerFree || g_.fn().unit_dying(p) || underground(p) || !targetable(t) || !g_.hostile(slot, t->owner) || g_.fn().unit_is_undetected(t, slot)) return;
 			const weapon_type_t* w = weapon_for(p, t);
 			if (!w || cooldown(p) > kHold) return;
 			set_cooldown(p, cooldown_of(w, p));
@@ -332,6 +342,14 @@ private:
 			if (on && !g_.fn().u_requires_detector(p) && p->energy >= fp8::integer(t->energy_cost)) { p->energy -= fp8::integer(t->energy_cost); g_.fn().set_secondary_order(p, g_.fn().get_order_type(Orders::Cloak)); }
 			else if (!on && g_.fn().u_requires_detector(p)) g_.fn().set_secondary_order(p, g_.fn().get_order_type(Orders::Decloak));
 		}
+		else if (kind == kMsgBurrow) { // as StarCraft's Burrow and Unburrow actions, on the hero alone
+			bool on = r.get<uint8_t>() != 0; unit_t* p = g_.fn().get_unit(h.id);
+			if (!p || g_.fn().unit_dying(p) || !g_.fn().unit_can_use_tech(p, g_.fn().get_tech_type(TechTypes::Burrowing))) return;
+			h.surface = false;
+			if (on && !underground(p)) { h.m.vx = h.m.vy = 0; g_.fn().issue_order(p, false, g_.fn().get_order_type(Orders::Burrowing), {}); }
+			else if (!on && g_.fn().u_burrowed(p)) g_.fn().unburrow_unit(p);
+			else if (!on && underground(p)) h.surface = true; // still digging in: it comes up once it is down (tick_hero)
+		}
 		else if (kind == kMsgScope) { bool on = r.get<uint8_t>() != 0; unit_t* p = g_.fn().get_unit(h.id); h.scoped = on && p && g_.fn().unit_is_ghost(p); }
 		else if (kind == kMsgStimCall) { // as StarCraft's Stim Packs action, on the hero alone
 			unit_t* p = g_.fn().get_unit(h.id);
@@ -342,6 +360,8 @@ private:
 	}
 	// A mission hero's cooldown is tuned here (its weapon data is shared); elsewhere the data itself was tuned at spawn.
 	int cooldown_of(const weapon_type_t* w, const unit_t* p) const { int c = mission_ && direct_ ? std::max(1, w->cooldown * 100 / fire_rate_) : w->cooldown; if (scoped_unit(p)) c = c * kScopeCooldown / 100; return p && p->stim_timer ? std::max(1, c / 2) : c; }
+	// Burrowing, burrowed or unburrowing: OpenBW's, the hero stays where it is.
+	bool underground(const unit_t* p) const { Orders o = p->order_type->id; return g_.fn().u_burrowed(p) || o == Orders::Burrowing || o == Orders::Burrowed || o == Orders::Unburrowing; }
 	// Whether unit p is a hero whose scope is up.
 	bool scoped_unit(const unit_t* p) const { return p && p->owner < 8 && heroes_[p->owner].scoped && g_.fn().get_unit(heroes_[p->owner].id) == p; }
 	bool is_hero(const unit_t* u) const { for (int s : slots_) if (heroes_[s].id.raw_value && g_.fn().get_unit(heroes_[s].id) == u) return true; return false; }
@@ -459,6 +479,7 @@ private:
 		if (g_.fn().unit_dying(p)) return;
 		if (h.trigger == kTriggerFree) { h.was_free = true; return; }
 		if (h.was_free) { h.was_free = false; reset_mover(h, p, true); } // a walk target given on the way back stays
+		if (underground(p)) { reset_mover(h, p); h.walking = false; return; } // burrowing, burrowed or coming up: it stays put
 		// OpenBW's idle behaviour picks targets on its own and walks to them; this hero shoots only through fire()
 		Orders o = p->order_type->id;
 		if (o != Orders::PlayerGuard && o != Orders::Guard && o != Orders::Stop && o != Orders::Nothing) g_.fn().issue_order(p, false, g_.fn().get_order_type(Orders::Stop), {});
@@ -483,7 +504,7 @@ private:
 	uint32_t hash() const {
 		uint32_t v = 2166136261u; auto add = [&](uint32_t x) { v ^= x; v *= 16777619u; };
 		for (int s : slots_) { const Hero& h = heroes_[s]; const Mover& m = h.m;
-			add(h.id.raw_value); add(h.trigger); add(h.respawn_at); add(m.x); add(m.y); add(m.vx); add(m.vy); add(m.dir); add(m.goal); add(m.gx); add(m.gy); add(h.walking); add(h.scoped); }
+			add(h.id.raw_value); add(h.trigger); add(h.respawn_at); add(m.x); add(m.y); add(m.vx); add(m.vy); add(m.dir); add(m.goal); add(m.gx); add(m.gy); add(h.walking); add(h.scoped); add(h.surface); }
 		add(fire_rate_); add(range_pct_); add(damage_pct_);
 		if (support_hash) add(support_hash());
 		return v;
