@@ -14,6 +14,7 @@
 - [x] 3.1 `fp_fpstest`: burrow (undetected, no walking or shooting; up again, walking)
 - [x] 3.2 `fp_trigtest`: the three squad missions played through; each race's scan and airstrike units
 - [x] 3.3 Window self-test per race (calls, squad, G: stim / burrow / shields, Victory); in `tools/playtests.sh`
+- [x] 3.4 The FPS self-test's far Zergling holds position (the order-mode run once showed a hit marker on a miss under load; 6 runs green since)
 
 ## 4. Wrap-up
 

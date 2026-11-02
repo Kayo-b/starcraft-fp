@@ -1090,7 +1090,7 @@ int main(int argc, char** argv) {
 			K(3.7, "spawn a far enemy", [&] { unit_t* h = F_().player(); if (!h) { st.check(std::string("hero alive to spawn the far enemy"), false); return; }
 				const double PI = 3.14159265358979323846, r = v.cam.heading * PI / 180; unit_t* z = nullptr;
 				for (double d : {450.0, 430.0, 470.0}) { if (z) break; z = G().spawn(UnitTypes::Zerg_Zergling, xy{(int)(h->sprite->position.x + std::cos(r) * d), (int)(h->sprite->position.y + std::sin(r) * d)}, G().enemy()); }
-				if (z) { farid = G().fn().get_unit_id(z); far_hp0 = (int)z->hp.integer_part(); }
+				if (z) { farid = G().fn().get_unit_id(z); far_hp0 = (int)z->hp.integer_part(); G().fn().issue_order(z, false, G().fn().get_order_type(Orders::HoldPosition), {}); } // held: at x4 speed it could close into range while the trigger is down (a real hit and marker)
 				st.check("spawned a Zergling beyond weapon range", z != nullptr);
 				if (vm_ok && have_audio) st.check("being hit played a pain voice (" + std::to_string(pain_plays) + ")", pain_plays >= 1); });
 			K(4.0, "check red crosshair", [&] { st.check("crosshair is red on an enemy out of range", ov.crosshair == 0xFFFF3030); });
