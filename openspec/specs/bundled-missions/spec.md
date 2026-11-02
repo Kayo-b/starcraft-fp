@@ -17,10 +17,9 @@ hold Blizzard terrain, so they stay local. Verified by `fp_trigtest` (both load 
 
 ### Requirement: Outpost Raid
 The mission SHALL play as the Ghost's spec-ops mission: insertion on the plains (a Ghost with Personnel Cloaking and
-one scan, the briefing naming cloak (G) and scope (Z)), the ridge on the plateau (an airstrike granted; the relay turret
-is a detector that sees through the cloak), the outpost's relay turret destroyed (a drop granted, the hero healed, the
-outpost hunting it), then the evac point for Victory. The hero's death fails it. Verified by `fp_trigtest` (a scripted
-playthrough) and the Ghost window self-test.
+one scan), the ridge on the plateau (an airstrike granted), the outpost's relay turret destroyed (a drop granted, the
+hero healed, the outpost hunting it), then the evac point for Victory. The hero's death fails it. Verified by
+`fp_trigtest` (a scripted playthrough) and the Ghost window self-test.
 
 #### Scenario: Played through
 - **WHEN** the hero reaches the ridge, the turret is destroyed, and the hero reaches the evac point
@@ -32,4 +31,8 @@ playthrough) and the Ghost window self-test.
 
 #### Scenario: A Ghost
 - **WHEN** the mission starts
-- **THEN** the hero is a Ghost that can cloak
+- **THEN** the hero is a Ghost that can cloak, and the briefing names cloak (G) and scope (Z)
+
+#### Scenario: The relay sees through the cloak
+- **WHEN** the cloaked hero comes within the relay turret's detection range
+- **THEN** the outpost's soldiers can see and shoot it
