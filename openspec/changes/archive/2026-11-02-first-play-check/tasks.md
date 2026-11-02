@@ -40,7 +40,7 @@
 
 - [x] 5.1 README (the menu's keys, the two icon files to extract) and `docs/PLAN.md` (decision G1 after the play check, the roadmap note); verify the commands shown run.
 - [x] 5.2 `make test`, every window self-test, `--autotest`, golden views; verify that all pass and that the golden views are unchanged.
-- [ ] 5.3 Commit on `fp-first-play-check` and merge to `main`; verify with `git log main`.
+- [x] 5.3 Commit on `fp-first-play-check` and merge to `main`; verify with `git log main`.
 
 ## Workflow follow-up
 
