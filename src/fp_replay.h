@@ -69,10 +69,12 @@ public:
 		s_.protocol = u32(); s_.map_crc = u32(); s_.map = str(); s_.mode = u8(); s_.owner = u8(); s_.enemy = u8(); s_.names[0] = str(); s_.names[1] = str(); s_.seed = u32();
 		for (auto& pl : s_.players) { pl.controller = (int)u32(); pl.race = (race_t)u32(); pl.force = (int)u32(); pl.color = (int)u32(); pl.initially_active = u8() != 0; pl.victory_state = (int)u32(); }
 		s_.settings.resize((size_t)u8()); for (auto& v : s_.settings) v = (int32_t)u32();
+		// the slots index the game's per-player tables: a damaged or foreign file stops here, not out of bounds
+		if (s_.mode < 0 || s_.mode > 2 || s_.owner >= 8 || s_.enemy >= 8 || s_.owner == s_.enemy) error("the recording %s has an impossible setup (mode %d, players %d and %d)", path.c_str(), s_.mode, s_.owner, s_.enemy);
 		try {
 			while (p < d.size()) {
 				Record r{(char)u8(), 0, 0, 0, {}};
-				if (r.kind == 'a') { r.frame = (int)u32(); r.slot = u8(); int k = u16(); need((size_t)k); r.data.assign(d.begin() + p, d.begin() + p + k); p += (size_t)k; }
+				if (r.kind == 'a') { r.frame = (int)u32(); r.slot = u8(); if (r.slot >= 12) break; int k = u16(); need((size_t)k); r.data.assign(d.begin() + p, d.begin() + p + k); p += (size_t)k; }
 				else if (r.kind == 'h') { r.frame = (int)u32(); r.hash = u32(); }
 				else if (r.kind == 'e') { r.frame = (int)u32(); }
 				else break;

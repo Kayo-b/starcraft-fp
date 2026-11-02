@@ -1225,7 +1225,7 @@ int main(int argc, char** argv) {
 				if (F.shots > last_shots) { for (int i = last_shots; i < F.shots; ++i) { vm.shoot(have_audio ? &audio : nullptr); fx.shot(*s.game, tgt ? tgt : last_tgt, true); } last_shots = F.shots; }
 				if (tgt) last_tgt = tgt;
 				if (last_tgt && !F.targetable(last_tgt)) last_tgt = nullptr;
-				fx.update(*s.game, dt, F.player_hp(), F.player_max_hp(), commander ? nullptr : hero, s.r->units(), s.game->enemy());
+				fx.update(*s.game, dt, F.player_hp(), F.player_max_hp(), commander ? nullptr : hero, s.r->units(), s.game->owner());
 				int hp = F.player_hp();
 				if (last_hp >= 0 && hp < last_hp && hp > 0) { flash = 0.35; if (pain_cd <= 0) { vm.pain(have_audio ? &audio : nullptr); ++pain_plays; pain_cd = 0.6; } }
 				if (!F.alive() && !dead_seen) { dead_seen = true; vm.death(have_audio ? &audio : nullptr); ++death_plays; }
@@ -1369,7 +1369,7 @@ int main(int argc, char** argv) {
 					if (!line.empty()) hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 3 + lh + 4, line, white);
 				}
 				if (pick.unit && !s.inspecting) { // what the crosshair (top-down: the mouse) is on
-					const unit_t* u = pick.unit; const char* rel = s.live() ? (u->owner == s.game->owner() ? "yours" : u->owner == s.game->enemy() ? "enemy" : "neutral") : "";
+					const unit_t* u = pick.unit; const char* rel = s.live() ? (u->owner == s.game->owner() ? "yours" : s.game->hostile(s.game->owner(), u->owner) ? "enemy" : u->owner < 8 ? "allied" : "neutral") : "";
 					int tx = dst.x + dst.w / 2, ty = dst.y + dst.h / 2 + 16;
 					if (topdown) { tx = dst.x + (int)(mouse_x * dst.w / td->width()) + 18; ty = dst.y + (int)(mouse_y * dst.h / td->height()) + 18; }
 					hud.text(tx, ty, bwgame::format("%s %s  %d/%d", cmd.name(u).c_str(), rel, u->hp.integer_part(), u->unit_type->hitpoints.integer_part()), white, true, false);

@@ -67,7 +67,7 @@ public:
 		int s = g_.owner();
 		if (c < 0 || c >= kCalls) return "No such support";
 		if (!f_.alive()) return "Your hero is dead";
-		if (charges_[s][c] <= 0) return std::string("No ") + title(c) + (c == kScan ? "s" : c == kDrop ? "s" : "s") + " left";
+		if (charges_[s][c] <= 0) return std::string("No ") + title(c) + "s left";
 		if (seconds_left(s, c) > 0) return std::string(title(c)) + " ready in " + std::to_string(seconds_left(s, c)) + " s";
 		if (!on_floor || x < 0 || y < 0 || x >= g_.st().game->map_width || y >= g_.st().game->map_height) return "Aim at the floor to call support";
 		ActionWriter m; m.u8(Game::kChanFps).u8(Fps::kMsgSupportCall).u8(c).u16((int)x).u16((int)y); g_.custom(m);
@@ -165,7 +165,8 @@ private:
 	unit_t* enemy_near(const Active& a, xy from) {
 		unit_t* best = nullptr; int64_t bd = 0;
 		for (int p = 0; p < 8; ++p) { if (p == a.slot || g_.st().alliances[a.slot][p] != 0) continue;
-			for (unit_t& u : g_.st().player_units[p]) { if (g_.fn().unit_dying(&u) || g_.fn().ut_turret(&u) || dist2(u.sprite->position, xy{a.x, a.y}) > (int64_t)kStrikeRadius * kStrikeRadius) continue;
+			for (unit_t& u : g_.st().player_units[p]) { if (!u.sprite || g_.fn().unit_dying(&u) || g_.fn().ut_turret(&u) || g_.fn().us_hidden(&u) || g_.fn().u_invincible(&u) || g_.fn().unit_is_undetected(&u, a.slot) // what the Wraiths can attack: not loaded, hidden or undetected
+					|| dist2(u.sprite->position, xy{a.x, a.y}) > (int64_t)kStrikeRadius * kStrikeRadius) continue;
 				int64_t d = dist2(u.sprite->position, from); if (!best || d < bd) { best = &u; bd = d; } } }
 		return best;
 	}

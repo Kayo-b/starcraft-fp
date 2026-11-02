@@ -93,8 +93,8 @@ private:
 // The command stream of one player: OpenBW replay-format actions (applied with read_action) and our own custom
 // messages. Single player applies each at once; multiplayer sends it to both games, which apply it on the same frame.
 struct ActionWriter {
-	uint8_t buf[64]; size_t n = 0;
-	ActionWriter& u8(int v) { buf[n++] = (uint8_t)v; return *this; }
+	uint8_t buf[64]; size_t n = 0; bool overflow = false; // a message too long for buf is cut short; overflow says so (never sent: Game::command/custom)
+	ActionWriter& u8(int v) { if (n < sizeof buf) buf[n++] = (uint8_t)v; else overflow = true; return *this; }
 	ActionWriter& u16(int v) { u8(v & 0xff); return u8((v >> 8) & 0xff); }
 	ActionWriter& u32(uint32_t v) { u16((int)(v & 0xffff)); return u16((int)(v >> 16)); }
 };

@@ -276,7 +276,27 @@ int main(int argc, char** argv) {
 				unit_t* z = g.spawn(UnitTypes::Terran_Marine, h->sprite->position, g.enemy()); if (z) { g.fn().move_unit(z, h->sprite->position); g.fn().issue_order(z, false, g.fn().get_order_type(Orders::HoldPosition), {}); }
 				int x0 = h->sprite->position.x; walk(g, *f, -1, 0, 40);
 				check(z && x0 - h->sprite->position.x > 30, bwgame::format("collision: a hero standing in an enemy's box walks out of it (%d px)", x0 - h->sprite->position.x).c_str()); }
-			else check(false, "collision: an open strip for walking out"); } }
+			else check(false, "collision: an open strip for walking out"); }
+		  // Who the hero may shoot (adversarial-review): any player it is not allied with, not only the first enemy (a mission
+		  // can have several); nobody it is allied with; and only what its weapon can hit (a flyer only with an air weapon).
+		  { Game g; std::unique_ptr<Fps> f; fresh(90, g, f); unit_t* h = f->player(); xy at;
+			if (h && open_strip(g, h, at)) { f->place(at.x, at.y); g.step(); f->tick();
+				int third = -1; for (int s = 0; s < 8; ++s) if (s != g.owner() && s != g.enemy()) { third = s; break; }
+				unit_t* a = third >= 0 ? g.spawn(UnitTypes::Terran_Marine, xy{at.x + 110, at.y - 30}, third) : nullptr;
+				unit_t* b = g.spawn(UnitTypes::Terran_Marine, xy{at.x + 110, at.y + 30}, g.enemy());
+				unit_t* air = g.spawn(UnitTypes::Zerg_Mutalisk, xy{at.x + 130, at.y}, g.enemy());
+				int hp_a = a ? (int)a->hp.integer_part() : 0; bool shot = a && f->fire(a) == Fps::ShotResult::hit; g.step(); f->tick();
+				check(a && f->is_enemy(a) && shot && (int)a->hp.integer_part() < hp_a, bwgame::format("targets: a unit of a third player (slot %d, not the game's first enemy) is a target and takes the shot (HP %d -> %d)", third, hp_a, a ? (int)a->hp.integer_part() : 0).c_str());
+				check(air && f->is_enemy(air), "targets: a flyer is a target for a hero with an air weapon (Raynor at a Mutalisk)");
+				g.st().alliances[g.owner()][g.enemy()] = 1; // allied with the enemy player now
+				check(b && !f->is_enemy(b) && f->fire(b) == Fps::ShotResult::none, "targets: a unit of a player the hero's player is allied with is no target, and fire() takes no shot");
+				g.st().alliances[g.owner()][g.enemy()] = 0;
+				Game g2; g2.open(argv[1], argv[2], race_t::protoss, race_t::zerg, 1, true); Fps f2(g2, 7, 200, 200, 90, true);
+				unit_t* zh = g2.spawn(UnitTypes::Hero_Fenix_Zealot, g2.start_location(g2.owner()), g2.owner()); f2.start_mission(zh);
+				unit_t* zair = zh ? g2.spawn(UnitTypes::Zerg_Mutalisk, xy{zh->sprite->position.x + 40, zh->sprite->position.y}, g2.enemy()) : nullptr;
+				unit_t* zgnd = zh ? g2.spawn(UnitTypes::Zerg_Zergling, xy{zh->sprite->position.x - 40, zh->sprite->position.y}, g2.enemy()) : nullptr;
+				check(zh && zair && zgnd && !f2.is_enemy(zair) && f2.fire(zair) == Fps::ShotResult::none && f2.is_enemy(zgnd), "targets: a hero without an air weapon (Fenix, Zealot) has no target in a flyer, and one in a Zergling"); }
+			else check(false, "targets: an open strip for the target checks"); } }
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "FPSTEST FAILED" : "FPSTEST PASSED") << "\n";
 	return failures ? 1 : 0;

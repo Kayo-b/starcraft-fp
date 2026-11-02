@@ -68,6 +68,11 @@ int main(int argc, char** argv) {
 	try {
 		uint64_t a = session(argv[1], argv[2], true), b = session(argv[1], argv[2], false);
 		check(a == b, "determinism: two identical sessions end in the same state (" + std::to_string(a) + " vs " + std::to_string(b) + ")");
+		// A recording whose setup names impossible players is refused when it loads, not used to index the game's tables.
+		{ std::string path = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/fp_gametest_bad.fpr";
+		  RecordingSetup su; su.mode = 1; su.owner = 9; su.enemy = 1; { RecordingWriter w; w.open(path, su); w.close(10); }
+		  std::string why; try { Recording r; r.load(path); } catch (const std::exception& e) { why = e.what(); }
+		  check(why.find("impossible setup") != std::string::npos, "a recording naming player slot 9 is refused: " + why); std::remove(path.c_str()); }
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "GAMETEST FAILED" : "GAMETEST PASSED") << "\n";
 	return failures ? 1 : 0;

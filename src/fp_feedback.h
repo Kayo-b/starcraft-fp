@@ -27,7 +27,7 @@ public:
 		if (hit) { watched_ = g.fn().get_unit_id(target); watched_hp_ = life(target); watch_t_ = kWatchS; wx_ = p.x; wy_ = p.y; wz_ = h; }
 	}
 	// Once per rendered frame, after the simulation steps.
-	void update(Game& g, double dt, int hp, int max_hp, const unit_t* hero, const std::vector<UnitView>& seen, int enemy) {
+	void update(Game& g, double dt, int hp, int max_hp, const unit_t* hero, const std::vector<UnitView>& seen, int me) { // me: the hero's player
 		for (auto& t : tracers_) t.t -= dt;
 		for (auto& p : puffs_) p.t -= dt;
 		tracers_.erase(std::remove_if(tracers_.begin(), tracers_.end(), [](const Tracer& t) { return t.t <= 0; }), tracers_.end());
@@ -38,7 +38,7 @@ public:
 			if (!u || g.fn().unit_dying(u)) { mark(true); puff(wx_, wy_, wz_); watch_t_ = 0; }
 			else { wx_ = u->sprite->position.x; wy_ = u->sprite->position.y; int l = life(u); if (l < watched_hp_) { mark(false); puff(wx_, wy_, wz_); } watched_hp_ = l; }
 		}
-		if (last_hp_ >= 0 && hp < last_hp_ && hp > 0 && hero) hit_from(hero, seen, enemy);
+		if (last_hp_ >= 0 && hp < last_hp_ && hp > 0 && hero) hit_from(g, hero, seen, me);
 		last_hp_ = hp; low_hp = hero && hp > 0 && max_hp > 0 && hp < kLowHp * max_hp;
 	}
 	void reset() { tracers_.clear(); puffs_.clear(); watch_t_ = marker_t_ = damage_t_ = 0; last_hp_ = -1; low_hp = false; }
@@ -95,10 +95,10 @@ private:
 	void mark(bool kill) { marker_t_ = kMarkerS; marker_kill_ = kill; ++markers; if (kill) ++kill_markers; }
 	void puff(double x, double y, double z) { puffs_.push_back({kPuffS, x, y, z}); ++puffs; }
 	// The hero lost HP: the indicator points at the nearest enemy attacking it, or else the nearest enemy within 300 px.
-	void hit_from(const unit_t* hero, const std::vector<UnitView>& seen, int enemy) {
+	void hit_from(Game& g, const unit_t* hero, const std::vector<UnitView>& seen, int me) {
 		const UnitView* best = nullptr; double bd = 1e18; bool best_attacking = false;
 		for (const UnitView& v : seen) {
-			if (v.owner != enemy || !v.src || v.turret_of >= 0) continue;
+			if (!g.hostile(me, v.owner) || !v.src || v.turret_of >= 0) continue;
 			double d = std::hypot(v.x - hero->sprite->position.x, v.y - hero->sprite->position.y);
 			bool attacking = v.src->order_target.unit == hero;
 			if (!attacking && d > 300) continue;

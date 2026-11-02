@@ -32,7 +32,7 @@ public:
 	// Custom message channels (first byte of a custom command).
 	enum : uint8_t { kChanGame = 1, kChanFps = 2, kChanCmd = 3 };
 	enum : uint8_t { kHello = 1, kHash = 2 };
-	static constexpr int kProtocol = 9;   // bump when commands, the lobby or the simulation-side code change incompatibly
+	static constexpr int kProtocol = 10;  // bump when commands, the lobby or the simulation-side code change incompatibly
 	// Every frame each game sends a hash of its state; the other compares it with its own for that frame (kept for the
 	// last kHashRing frames). OpenBW's own check (sync.h, every 32 frames) drops the connection on a mismatch; this one
 	// comes first and says why.
@@ -249,11 +249,12 @@ public:
 	bool command(const ActionWriter& w) {
 		if (play_) return false;
 		ActionWriter c; c.u8(kChanCmd); for (size_t i = 0; i < w.n; ++i) c.u8(w.buf[i]);
+		if (w.overflow || c.overflow) return false; // cut short: it would read as another command
 		if (net_) { net_->send_custom(c); return true; }
 		return apply(owner_, c.buf, c.n);
 	}
 	void custom(const ActionWriter& w) {
-		if (play_) return;
+		if (play_ || w.overflow) return;
 		if (net_) { net_->send_custom(w); return; }
 		apply(owner_, w.buf, w.n);
 	}
@@ -280,6 +281,9 @@ public:
 	std::string opponent_name() const { return net_ ? net_->peer_name() : std::string(); }
 	int desync_frame() const { return desync_frame_; } // first frame whose state hashes differed, -1 while in sync
 	const std::string& failure() const { return failure_; } // why this game stopped (settings differ, out of sync, network)
+	// Whether player `me` fights units of `owner`: one of the eight players, not `me`, and not one `me` is allied with
+	// (StarCraft's alliance table, which a mission's Set Alliance Status changes). Neutral units (player 12) never.
+	bool hostile(int me, int owner) { return me >= 0 && me < 12 && owner >= 0 && owner < 8 && owner != me && st().alliances[me][owner] == 0; }
 	bool won() { return fn().player_won(owner_); }
 	bool lost() { return fn().player_defeated(owner_); }
 	void leave() { stop_recording(); if (net_) net_->leave(); }
@@ -390,7 +394,8 @@ private:
 	bool play_step() {
 		if (!failure_.empty() || playback_done()) return false;
 		const auto& rs = play_->records();
-		while (play_pos_ < rs.size() && rs[play_pos_].kind == 'a' && rs[play_pos_].frame <= frame()) { const auto& r = rs[play_pos_++]; apply(r.slot, r.data.data(), r.data.size()); }
+		while (play_pos_ < rs.size() && rs[play_pos_].frame <= frame() && (rs[play_pos_].kind == 'a' || rs[play_pos_].kind == 'h')) { // a hash record of a frame already past is skipped (it would hold up every later command)
+			const auto& r = rs[play_pos_++]; if (r.kind == 'a') apply(r.slot, r.data.data(), r.data.size()); }
 		static_cast<game_player&>(*player_).next_frame();
 		if (after_frame_) after_frame_();
 		if (play_pos_ < rs.size() && rs[play_pos_].kind == 'h' && rs[play_pos_].frame == frame()) {

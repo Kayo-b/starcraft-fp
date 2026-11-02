@@ -1,4 +1,5 @@
-// Enemy behaviour in missions (there is no AI): computer players' armed ground units keep a post, notice the hero (sight,
+// Enemy behaviour in missions (there is no AI): computer players' armed ground units keep a post and, while their player
+// is not allied with the hero's (Set Alliance Status can change that), notice the hero (sight,
 // unless it is on higher ground; its shots within 384 px; being hit by it), spread the alarm to their player's units within
 // 320 px, attack-move to where the hero was last seen, and after 10 s without contact walk back to their posts (patrols
 // resume). Directives (through Support): `fp: hunt LOCATION` (always chase the hero), `fp: hold LOCATION` (never leave the
@@ -45,7 +46,7 @@ public:
 		const xy hp = hero->sprite->position; const int hh = g_.fn().get_ground_height_at(hp), me = hero->owner;
 		std::vector<uint32_t> raised;
 		for (auto& [uid, u] : units_) {
-			unit_t* e = g_.fn().get_unit(unit_id((uint16_t)uid)); if (!e) continue;
+			unit_t* e = g_.fn().get_unit(unit_id((uint16_t)uid)); if (!e || !g_.hostile(e->owner, me)) continue; // an ally of the hero's player (alliances change) senses nothing
 			int64_t d2 = dist2(e->sprite->position, hp); bool sensed = false;
 			int sight = g_.fn().unit_sight_range(e); if (d2 <= (int64_t)sight * sight && hh <= g_.fn().get_ground_height_at(e->sprite->position)) sensed = true;
 			if (pending_shot_ && d2 <= (int64_t)kHearPx * kHearPx) sensed = true;
@@ -65,6 +66,8 @@ public:
 		// orders
 		for (auto& [uid, u] : units_) {
 			unit_t* e = g_.fn().get_unit(unit_id((uint16_t)uid)); if (!e) continue;
+			if (!g_.hostile(e->owner, me) && u.state == kCalm && !u.hunt) continue; // allied with the hero's player: left alone
+			if (u.hunt && !g_.hostile(e->owner, me)) { u.hunt = false; u.state = kReturning; order(e, Orders::Move, u.post); u.last_order = now; continue; } // allied since: the hunt is off
 			if (u.hold) { if (e->order_type->id != Orders::HoldPosition && e->order_type->id != Orders::AttackUnit) order(e, Orders::HoldPosition, e->sprite->position); continue; }
 			if (u.hunt) { u.state = kAlert; if (now - u.last_order >= kReorder && e->order_type->id != Orders::AttackUnit) { order(e, Orders::AttackMove, hp); u.last_order = now; } continue; }
 			if (u.state == kAlert) {
