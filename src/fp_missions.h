@@ -58,14 +58,15 @@ struct MapProbe {
 	}
 };
 
-// Outpost Raid. Insertion on the south-western plains; the ridge on the central plateau (an airstrike there); the Dominion
-// outpost east, its relay turret the target (a drop and a heal when it falls, and the outpost hunts you); evac south-east.
-// Player 1 (you): a Marine with Stim Packs and one scan. Player 8: Terran, a computer player: ridge guards, a patrol on the
-// plains, the outpost's garrison. Returns false (and why) if the base map has no room for one of its points.
+// Outpost Raid, the Ghost's spec-ops mission (ghost-spec-ops). Insertion on the south-western plains; the ridge on the
+// central plateau (an airstrike there); the Dominion outpost east, its relay turret the target (a Missile Turret: a detector,
+// so the cloak does not hide you near it; a drop and a heal when it falls, and the outpost hunts you); evac south-east.
+// Player 1 (you): a Ghost with Personnel Cloaking and one scan. Player 8: Terran, a computer player: ridge guards, a patrol on
+// the plains, the outpost's garrison. Returns false (and why) if the base map has no room for one of its points.
 inline bool outpost_raid(const std::string& data_dir, const std::string& base_map, chk::Scenario& out, std::string& why) {
 	using namespace chk;
 	MapProbe p(data_dir, base_map);
-	const int Marine = 0, Firebat = 32, Depot = 109, Turret = 124;
+	const int Marine = 0, Ghost = 1, Firebat = 32, Depot = 109, Turret = 124, PersonnelCloaking = 10;
 	int ix = 700, iy = 3300; if (!p.snap(ix, iy, 32, bwgame::xy{-1, -1})) { why = "no room to insert the hero"; return false; }
 	bwgame::xy from{ix, iy}; int low = p.height(ix, iy);
 	int rx = 1400, ry = 2300; if (!p.snap(rx, ry, 40, from, [&](int x, int y) { return p.height(x, y) > low; })) { why = "no ridge above the plains"; return false; }
@@ -75,13 +76,13 @@ inline bool outpost_raid(const std::string& data_dir, const std::string& base_ma
 	int d1x = ox - 90, d1y = oy + 90, d2x = ox + 120, d2y = oy + 100; p.place(Depot, d1x, d1y); p.place(Depot, d2x, d2y);
 	int ex = 3400, ey = 3600; if (!p.snap(ex, ey, 48, from)) { why = "no evac point"; return false; }
 	MissionMap m; m.name = "fp outpost raid";
-	m.description = "Scout the Dominion outpost from the ridge, destroy its relay turret, and get to the evac point.";
+	m.description = "Cloak past the patrol, scout the Dominion outpost from the ridge, destroy its relay turret, and get to the evac point.";
 	m.players[0] = {kHuman, kTerran, 0}; m.players[7] = {kComputer, kTerran, 1};
-	m.researched.push_back({0, 0}); // Stim Packs
+	m.researched.push_back({0, PersonnelCloaking});
 	m.loc("FP Hero", ix - 32, iy - 32, ix + 32, iy + 32);
 	int Ridge = m.loc("Ridge", rx - 64, ry - 64, rx + 64, ry + 64), PatrolA = m.loc("Patrol A", ax - 48, ay - 48, ax + 48, ay + 48), PatrolB = m.loc("Patrol B", bx - 48, by - 48, bx + 48, by + 48);
 	int Outpost = m.loc("Outpost", ox - 256, oy - 256, ox + 256, oy + 256), Evac = m.loc("Evac", ex - 64, ey - 64, ex + 64, ey + 64);
-	m.units.push_back({Marine, ix, iy, 0});
+	m.units.push_back({Ghost, ix, iy, 0});
 	auto squad = [&](int type, int n, int x, int y) { for (int i = 0; i < n; ++i) { int ux = x + (i % 2) * 28 - 14, uy = y + (i / 2) * 28 - 14; if (p.snap(ux, uy, 8, from)) m.units.push_back({type, ux, uy, 7}); } };
 	squad(Marine, 2, rx + 60, ry - 50);       // ridge guards
 	squad(Marine, 3, ax, ay);                 // the patrol
@@ -89,17 +90,17 @@ inline bool outpost_raid(const std::string& data_dir, const std::string& base_ma
 	squad(Firebat, 2, ox + 30, oy + 40);
 	m.units.push_back({Turret, tx, ty, 7}); m.units.push_back({Depot, d1x, d1y, 7}); m.units.push_back({Depot, d2x, d2y, 7});
 	auto& t1 = m.trigger({0}); t1.conditions.push_back({kAlways});
-	t1.actions.push_back({kText, 0, m.str("Raynor: Get up on that ridge and take a look at the outpost. Quietly.")});
+	t1.actions.push_back({kText, 0, m.str("Raynor: Get up on that ridge and take a look at the outpost. Quietly: cloak (G) to slip past their patrol, and scope (Z) for a clean shot.")});
 	t1.actions.push_back({kObjectives, 0, m.str("1. Reach the ridge to scout the outpost\n2. Destroy the relay turret\n3. Get to the evac point")});
 	t1.actions.push_back({kComment, 0, m.str("fp: grant scan")});
-	auto& t2 = m.trigger({0}); t2.conditions.push_back({kBring, Ridge, kCurrentPlayer, 1, Marine, kAtLeast});
-	t2.actions.push_back({kText, 0, m.str("Raynor: Good view. The relay is the turret by the depots. Air support is standing by (3).")});
+	auto& t2 = m.trigger({0}); t2.conditions.push_back({kBring, Ridge, kCurrentPlayer, 1, Ghost, kAtLeast});
+	t2.actions.push_back({kText, 0, m.str("Raynor: Good view. The relay is the turret by the depots, and it sees through your cloak. Air support is standing by (3).")});
 	t2.actions.push_back({kComment, 0, m.str("fp: grant airstrike")}); t2.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 0, 0, kSetSwitchOn});
 	auto& t3 = m.trigger({0}); t3.conditions.push_back({kDeaths, 0, 7, 1, Turret, kAtLeast});
 	t3.actions.push_back({kText, 0, m.str("Raynor: Relay's down! They know you're here. Get to the evac, a drop is on its way if you need it (2).")});
 	t3.actions.push_back({kObjectives, 0, m.str("Get to the evac point")});
 	t3.actions.push_back({kComment, 0, m.str("fp: grant drop; heal")}); t3.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 1, 0, kSetSwitchOn});
-	auto& t4 = m.trigger({0}); t4.conditions.push_back({kSwitch, 0, 0, 0, 0, kIsSet, 1}); t4.conditions.push_back({kBring, Evac, kCurrentPlayer, 1, Marine, kAtLeast});
+	auto& t4 = m.trigger({0}); t4.conditions.push_back({kSwitch, 0, 0, 0, 0, kIsSet, 1}); t4.conditions.push_back({kBring, Evac, kCurrentPlayer, 1, Ghost, kAtLeast});
 	t4.actions.push_back({kText, 0, m.str("Raynor: Dropship's here. Good work, son.")}); t4.actions.push_back({kVictory});
 	auto& t5 = m.trigger({7}); t5.conditions.push_back({kAlways}); t5.actions.push_back({kOrder, PatrolA, 0, 0, 0, kCurrentPlayer, PatrolB, Marine, kPatrolOrder});
 	auto& t6 = m.trigger({7}); t6.conditions.push_back({kDeaths, 0, kCurrentPlayer, 1, Turret, kAtLeast});

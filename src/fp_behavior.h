@@ -3,7 +3,9 @@
 // unless it is on higher ground; its shots within 384 px; being hit by it), spread the alarm to their player's units within
 // 320 px, attack-move to where the hero was last seen, and after 10 s without contact walk back to their posts (patrols
 // resume). Directives (through Support): `fp: hunt LOCATION` (always chase the hero), `fp: hold LOCATION` (never leave the
-// post). Runs in the simulation step after Support::tick, from simulation state only; its state is in the state hash.
+// post). A cloaked hero that no detector of theirs sees is neither seen nor heard (its shots are silent), but a unit it hits
+// still notices, and the alarm spreads to where the hero was. Runs in the simulation step after Support::tick, from
+// simulation state only; its state is in the state hash.
 #pragma once
 #include "fp_fps.h"
 #include "fp_mission.h"
@@ -48,8 +50,9 @@ public:
 		for (auto& [uid, u] : units_) {
 			unit_t* e = g_.fn().get_unit(unit_id((uint16_t)uid)); if (!e || !g_.hostile(e->owner, me)) continue; // an ally of the hero's player (alliances change) senses nothing
 			int64_t d2 = dist2(e->sprite->position, hp); bool sensed = false;
-			int sight = g_.fn().unit_sight_range(e); if (d2 <= (int64_t)sight * sight && hh <= g_.fn().get_ground_height_at(e->sprite->position)) sensed = true;
-			if (pending_shot_ && d2 <= (int64_t)kHearPx * kHearPx) sensed = true;
+			const bool unseen = g_.fn().unit_is_undetected(hero, e->owner); // cloaked, and no detector of theirs sees it: neither seen nor heard
+			int sight = g_.fn().unit_sight_range(e); if (!unseen && d2 <= (int64_t)sight * sight && hh <= g_.fn().get_ground_height_at(e->sprite->position)) sensed = true;
+			if (!unseen && pending_shot_ && d2 <= (int64_t)kHearPx * kHearPx) sensed = true;
 			int life = (int)e->hp.raw_value + (int)e->shield_points.raw_value; if (life < u.life && e->last_attacking_player == me) sensed = true; u.life = life;
 			if (!sensed) continue;
 			last_sensed_ = now; contact_[e->owner] = now; known_[e->owner] = hp;
@@ -69,7 +72,8 @@ public:
 			if (!g_.hostile(e->owner, me) && u.state == kCalm && !u.hunt) continue; // allied with the hero's player: left alone
 			if (u.hunt && !g_.hostile(e->owner, me)) { u.hunt = false; u.state = kReturning; order(e, Orders::Move, u.post); u.last_order = now; continue; } // allied since: the hunt is off
 			if (u.hold) { if (e->order_type->id != Orders::HoldPosition && e->order_type->id != Orders::AttackUnit) order(e, Orders::HoldPosition, e->sprite->position); continue; }
-			if (u.hunt) { u.state = kAlert; if (now - u.last_order >= kReorder && e->order_type->id != Orders::AttackUnit) { order(e, Orders::AttackMove, hp); u.last_order = now; } continue; }
+			if (u.hunt) { u.state = kAlert; // hunters follow the hero while they can see it (a cloaked one: where they last did)
+				if (now - u.last_order >= kReorder && e->order_type->id != Orders::AttackUnit && !g_.fn().unit_is_undetected(hero, e->owner)) { order(e, Orders::AttackMove, hp); u.last_order = now; } continue; }
 			if (u.state == kAlert) {
 				if (now - contact_[e->owner] > kForgetFrames) { u.state = kReturning; order(e, Orders::Move, u.post); u.last_order = now; continue; }
 				if (now - u.last_order >= kReorder && e->order_type->id != Orders::AttackUnit) { order(e, Orders::AttackMove, known_[e->owner]); u.last_order = now; }

@@ -142,6 +142,7 @@ change.
 | 7 | `mode-multiplayer-fp` | TvT rules, AI opponent through the director: multiplayer playable | `done` |
 | 7.1 | `first-play-check` | the user's first play check: the fog clears as the hero walks; a keyed command menu with the original icons replaces the wheel | `done` |
 | 7.2 | `adversarial-review` | review of the whole project: every non-allied player's units are targets (missions with several enemies), the weapon fits the target (air/ground), allies leave the hero alone, safer recordings; `tools/playtests.sh` | `done` |
+| 7.3 | `ghost-spec-ops` | the spec-ops hero is a Ghost: cloak (G, Personnel Cloaking) and a sniper scope (Z); enemies neither see nor hear a cloaked hero; Outpost Raid as the Ghost's mission | `done` |
 | 8 | `trigger-engine-full` | Use Map Settings compatibility | `todo` |
 | 9 | `campaign-ai`, `campaign-mode` | `aiscript.bin` interpreter; the original campaigns in first person | `todo` |
 

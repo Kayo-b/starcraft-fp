@@ -83,14 +83,22 @@ shots, not to the map's other units of its type. The fog of war is on.
 - **Enemies** (computer players' armed ground units; there is no AI): each keeps a post and stays calm there until it notices you:
   you are within its sight range and not on higher ground, your shots are within 384 px, or you hit it. Then it alerts its player's
   units within 320 px (and they theirs), and they attack-move to where you were last seen. After 10 s without contact they walk back to
-  their posts, and patrols resume. The HUD says DETECTED while an enemy has seen, heard or been hit by you in the last 3 s. Directives
+  their posts, and patrols resume. A cloaked hero that no detector of theirs sees is neither seen nor heard (its shots are silent);
+  a unit it hits still notices, and the alarm goes to where it was. The HUD says DETECTED while an enemy has seen, heard or been hit by you in the last 3 s. Directives
   `fp: hunt LOCATION` (that player's units there always know where you are) and `fp: hold LOCATION` (they never leave their posts).
-- **Bundled missions**: `build/missions DATA_DIR "(2)Bottleneck.scm"` writes `out/missions/fp outpost raid.scm` (sneak onto the
-  ridge, an airstrike there, destroy the Dominion outpost's relay turret, then get to the evac point while the outpost hunts you)
+- **Bundled missions**: `build/missions DATA_DIR "(2)Bottleneck.scm"` writes `out/missions/fp outpost raid.scm` (the Ghost's
+  spec-ops mission: cloak past the patrol onto the ridge, an airstrike there, destroy the Dominion outpost's relay turret (a detector:
+  it sees through the cloak), then get to the evac point while the outpost hunts you)
   and `fp demo mission.scm` (two minutes, two Zerglings). `./run.sh --game "out/missions/fp outpost raid.scm" --mission`. They open
   in StarEdit too (a starting point for your own); they hold Bottleneck's terrain, so they stay local.
-- **Kit**: **G** uses Stim Packs if your player has researched them (10 HP; shots cool down in half the time and free movement runs
-  half again as fast while it lasts). Directives set the hero's fire rate, range and damage, and heal it.
+- **Kit**: **G** is the hero's ability. A Marine or Firebat uses Stim Packs if your player has researched them (10 HP; shots cool
+  down in half the time and free movement runs half again as fast while it lasts). Directives set the hero's fire rate, range and
+  damage, and heal it.
+- **The Ghost** (a hero that is a Ghost, Kerrigan, Stukov or Duran): **G** cloaks and decloaks it with Personnel Cloaking,
+  StarCraft's own (the research, heroes need none; 25 energy, then a drain while cloaked; only detectors see you). **Z** raises the
+  sniper scope: the view zooms to a third of its field of view behind a scope mask (the mouse turns as finely), shots deal three
+  times the damage at one and a half times the range and cool down twice as long, and you walk at half speed. The HUD shows the
+  energy, CLOAKED and SCOPE.
 - **Parity with 1.16.1**: `build/parity_maps DATA_DIR BASE_MAP [OUT_DIR]` writes 16 small self-checking maps on the base map's terrain
   (Victory when a trigger behaves as our engine says, Defeat on a timeout). By default they go into the 1.16.1 install's
   `Maps/fp-parity/`. `fp_trigtest` plays them headless (all
@@ -257,7 +265,7 @@ shimmer). 1280x800 by default (twice `--res`: the HD art has 4 texels per map pi
 ## Tests
 `make test DATA_DIR=... MAP=".../(2)Bottleneck.scm" MOD_DIR=.../W40K_Boltgun_Doom_a0.9.1` runs the headless suites: `fp_terraintest` (the terrain
 model against OpenBW's walkability and ground heights; `TERRAIN_MAPS=...` adds maps), `fp_gametest` (RTS orders, determinism, a damaged recording refused),
-`fp_fpstest` (arena, waves, enemy AI, fire/trigger/range, death, units drawn between frames, the hero's sight following it into the fog, who is a target: every non-allied player's units, a flyer only with an air weapon), `fp_fogtest` (the fog of war drawn
+`fp_fpstest` (arena, waves, enemy AI, fire/trigger/range, death, units drawn between frames, the hero's sight following it into the fog, who is a target: every non-allied player's units, a flyer only with an air weapon; the Ghost's cloak and scope), `fp_fogtest` (the fog of war drawn
 for one player: terrain brightness and its fade, a building remembered and forgotten, cloaked and burrowed units, detection,
 the cost per frame; a third argument writes its frames as PPMs), `fp_topdowntest` (the top-down view on a Zerg start: the ground is the map's HD tile art texel for texel, creep is drawn with the
 tileset's creep tiles and its edges, every pixel written, StarCraft's drawing order (south over north, air over ground) and picking by
@@ -270,7 +278,7 @@ prediction matching the simulation on every frame; over a relay holding everythi
 round trip and both games, paced as the window paces them, keeping up with the clock, and falling behind with a latency too short;
 the latency table and the waiting indicator's timing; every game recorded and played back, the full game, the one a player leaves and
 free movement, plus a single-player FPS game, each frame's state as recorded; built with AddressSanitizer), `fp_trigtest` (mission scenarios
-built over the map load raw and as .scm, mission setup, the hero, per-hero tuning, unsupported triggers, all parity maps Victory, enemy behaviour (an allied player's squad leaving the hero alone), determinism),
+built over the map load raw and as .scm, mission setup, the hero, per-hero tuning, unsupported triggers, all parity maps Victory, enemy behaviour (an allied player's squad leaving the hero alone, a cloaked hero unseen and unheard), determinism),
 `fp_aitest` (the skirmish AI: its build by 10 minutes, a wave at your base, your selection untouched, two runs equal, difficulty),
 `fp_dirtest` (the tech table against OpenBW, the economy, a tech path from a bare base, placement, list order, maintain, expansion, the
 selection put back; the command menu's keys and counts; the command icons decoded, malformed files refused), `fp_assettest` (PNG/OGG decode vs independent values, mixer).
@@ -284,7 +292,7 @@ Window tests (they open a window briefly): `fp_play ... --selftest-input` for re
 mode). The FPS self-test also checks the feedback (tracers, puff, kill marker, no marker on misses, the damage mark for a hit from
 behind, the low-HP edges), the minimap's cone, the compass, H and `--fov`. Each writes its
 recording into `replays/`; `--game "out/missions/fp demo mission.scm" --mission --selftest-input` (after `build/missions DATA_DIR MAP`) plays the
-demo mission: hero, message, objectives, timer, UNDETECTED/DETECTED, O, G, a scan, the command menu (an airstrike, a spent call drawn grey, Backspace), the victory trigger, R; `--game MAP --skirmish --selftest-input` plays the command menu
+demo mission: hero, message, objectives, timer, UNDETECTED/DETECTED, O, G, a scan, the command menu (an airstrike, a spent call drawn grey, Backspace), the victory trigger, R; on `fp outpost raid.scm` it plays the Ghost: G cloaks, Z scopes (the view zooms), one scoped shot takes 30 of a Marine's 40 HP, Z and G again; `--game MAP --skirmish --selftest-input` plays the command menu
 through every page (the mouse aiming while it is open, Marines x6 for Alpha, keep four Medics, research and upgrades refused or levelled,
 Alpha's attack aimed at the pick, Esc, a Bunker placed, Expand) and checks the AI; `--watch FILE --selftest-input` plays one: the views switch, it plays to its end, every frame as recorded.
 Each self-test also goes into the top-down view: in a replay V, scrolling, the wheel, a click following a unit and the minimap; in

@@ -75,6 +75,7 @@
 
 using namespace fp;
 using Clock = std::chrono::steady_clock;
+static constexpr double kScopeZoom = 3.0; // the Ghost's sniper scope: the field of view is a third
 
 
 struct Args {
@@ -938,7 +939,39 @@ int main(int argc, char** argv) {
 				st.check(bwgame::format("the AI plays the other side: its list (%d entries), SCVs in training (%d) or trained (%d)", (int)s.ai->director().entries().size(), queued, scv).c_str(), s.ai && !s.ai->director().entries().empty() && (queued > 0 || scv > 4)); });
 			K(4.3, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
-		if (mission_test) { // mission plan (the demo mission of tools/parity_maps): hero, message, objectives, timer, the end, restart
+		if (mission_test && s.fps->ghost()) { // the Ghost's spec-ops mission (Outpost Raid): cloak, the scope, a sniper shot, decloak
+			auto K = [&](double t, const char* w, std::function<void()> f) { st.plan.push_back({t, w, f}); };
+			static int target_hp0 = 0; static unit_id target_id{};
+			K(0.6, "check ghost", [&] { unit_t* h = F_().player(); Mission& M = *s.mission;
+				st.check("the mission's hero is a Ghost with Personnel Cloaking, the camera on it", h && v.follow == h && h->unit_type->id == UnitTypes::Terran_Ghost && F_().can_cloak());
+				st.check("the briefing tells the keys (cloak (G), scope (Z))", !M.messages().empty() && M.messages()[0].text.find("cloak (G)") != std::string::npos && M.messages()[0].text.find("scope (Z)") != std::string::npos);
+				if (h) { G().fn().u_set_status_flag(h, unit_t::status_flag_invincible, true); h->energy = fp8::integer(200); } });
+			K(0.7, "G", [&] { push_char('g'); });
+			K(0.9, "check cloak", [&] { st.check(bwgame::format("G cloaks the hero (energy %d of %d)", F_().energy(), F_().max_energy()).c_str(), F_().cloaked() && F_().energy() < 200); });
+			K(1.0, "a target", [&] { // an enemy Marine 200 px off on the hero's level, in the open; the camera turned to it, level
+				unit_t* h = F_().player(); if (!h) return; xy hp = h->sprite->position; int hh = G().fn().get_ground_height_at(hp);
+				for (int k = 0; k < 16; ++k) { double r = k * 3.14159265358979323846 / 8; xy p{hp.x + (int)(std::cos(r) * 200), hp.y + (int)(std::sin(r) * 200)}; bool ok = true;
+					for (int d = 20; d <= 200 && ok; d += 10) { xy q{hp.x + (int)(std::cos(r) * d), hp.y + (int)(std::sin(r) * d)}; ok = q.x > 32 && q.y > 32 && G().fn().is_walkable(q) && G().fn().get_ground_height_at(q) == hh; }
+					if (ok) for (unit_t* n : G().fn().find_units(rect{p - xy(40, 40), p + xy(40, 40)})) { (void)n; ok = false; break; }
+					if (!ok) continue;
+					unit_t* m = G().spawn(UnitTypes::Terran_Marine, p, 7); if (!m) continue;
+					G().fn().issue_order(m, false, G().fn().get_order_type(Orders::HoldPosition), {}); target_id = G().fn().get_unit_id(m); target_hp0 = (int)m->hp.integer_part();
+					v.cam.heading = r * 180 / 3.14159265358979323846; v.cam.pitch = 0; break; }
+				st.check("an enemy Marine stands 200 px off in the open", target_hp0 > 0); });
+			K(1.2, "Z", [&] { push_char('z'); });
+			K(1.4, "check scope", [&] { st.check(bwgame::format("Z: the scope is up and the view zooms in (%.0f of %.0f degrees)", s.r->params().fov, a.rp.fov).c_str(), F_().scoped(G().owner()) && s.r->params().fov < a.rp.fov / 2);
+				unit_t* m = G().fn().get_unit(target_id); st.check("the Marine is the target in the scope", m && enemy_aimed); shot_window("_scope"); });
+			K(1.5, "fire", [&] { push_button(SDL_BUTTON_LEFT); });
+			K(1.65, "release", [&] { push_button_up(SDL_BUTTON_LEFT); });
+			K(1.9, "check shot", [&] { unit_t* m = G().fn().get_unit(target_id); int hp = m && !G().fn().unit_dying(m) ? (int)m->hp.integer_part() : 0;
+				st.check(bwgame::format("one scoped shot takes three times the rifle's damage (Marine HP %d -> %d)", target_hp0, hp).c_str(), hp <= target_hp0 - 25); });
+			K(2.0, "Z", [&] { push_char('z'); });
+			K(2.2, "check scope down", [&] { st.check("Z again: the scope is down and the view is back", !F_().scoped(G().owner()) && std::fabs(s.r->params().fov - a.rp.fov) < 1e-9); });
+			K(2.3, "G", [&] { push_char('g'); });
+			K(2.6, "check decloak", [&] { st.check("G again decloaks", !F_().cloaked()); });
+			K(2.7, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
+		}
+		else if (mission_test) { // mission plan (the demo mission of tools/parity_maps): hero, message, objectives, timer, the end, restart
 			auto K = [&](double t, const char* w, std::function<void()> f) { st.plan.push_back({t, w, f}); };
 			auto zerglings = [&] { int n = 0; for (unit_t& u : G().st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Zergling && !G().fn().unit_dying(&u)) ++n; return n; };
 			K(0.6, "check mission", [&] { Mission& M = *s.mission; unit_t* h = F_().player();
@@ -1124,7 +1157,8 @@ int main(int argc, char** argv) {
 					if (e.button.button == SDL_BUTTON_RIGHT) { placing = UnitTypes::None; cmd.say("Cancelled"); }
 					else { xy_t<size_t> tile; if (placement(tile) && s.director) { s.director->place(placing, tile); cmd.say("Placed: an SCV will build it (after what it needs)"); placing = UnitTypes::None; } else cmd.say("Cannot build there"); } }
 				else if (topdown && (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEWHEEL)) td_mouse(e);
-				else if (e.type == SDL_MOUSEMOTION && input_ok) { v.cam.heading = std::fmod(v.cam.heading + e.motion.xrel * 0.15 * a.sens + 360.0, 360.0); v.cam.pitch = std::max(-kMaxPitch * a.rh, std::min(kMaxPitch * a.rh, v.cam.pitch - e.motion.yrel * 0.8 * a.sens)); }
+				else if (e.type == SDL_MOUSEMOTION && input_ok) { const double z = s.r->params().fov / a.rp.fov; // zoomed in: a finer turn
+					v.cam.heading = std::fmod(v.cam.heading + e.motion.xrel * 0.15 * a.sens * z + 360.0, 360.0); v.cam.pitch = std::max(-kMaxPitch * a.rh, std::min(kMaxPitch * a.rh, v.cam.pitch - e.motion.yrel * 0.8 * a.sens)); }
 				else if (e.type == SDL_MOUSEWHEEL && s.inspecting) { orb_dist = std::max(20.0, std::min(600.0, orb_dist * std::pow(0.88, e.wheel.y))); }
 				else if (e.type == SDL_MOUSEBUTTONUP && s.fps && e.button.button == SDL_BUTTON_LEFT) { firing = false; }
 				else if (e.type == SDL_MOUSEBUTTONDOWN && input_ok && s.fps && !commander && e.button.button == SDL_BUTTON_LEFT) { firing = true; }
@@ -1162,10 +1196,18 @@ int main(int argc, char** argv) {
 						case SDLK_2: if (s.support && !commander) support_key(Support::kDrop); else watch_as(2); break;
 						case SDLK_3: if (s.support && !commander) support_key(Support::kAirstrike); break;
 						case SDLK_c: if ((s.support || s.director) && s.fps && !commander && !topdown && s.fps->alive()) { menu.begin(); placing = UnitTypes::None; } break;
-						case SDLK_g: if (s.fps && !commander && s.fps->mission()) { // Stim Packs
-								if (!s.fps->stim_researched()) cmd.say("Stim Packs are not researched");
-								else if (!s.fps->can_stim()) cmd.say("Stim Packs: not enough HP (it costs 10)");
-								else { s.fps->stim(); cmd.say("Stim Packs"); } } break;
+						case SDLK_g: if (s.fps && !commander && s.fps->mission() && s.fps->alive()) { Fps& F = *s.fps; // the hero's ability: Personnel Cloaking (a Ghost), Stim Packs (a Marine)
+								if (F.ghost()) {
+									if (!F.can_cloak()) cmd.say("Personnel Cloaking is not researched");
+									else if (F.cloaked()) { F.cloak(false); cmd.say("Decloaked"); }
+									else if (F.energy() < F.cloak_cost()) cmd.say(bwgame::format("Not enough energy to cloak (%d of %d)", F.energy(), F.cloak_cost()));
+									else { F.cloak(true); cmd.say("Cloaked: only detectors see you; it drains energy"); } }
+								else if (!F.stim_researched()) cmd.say("Stim Packs are not researched");
+								else if (!F.can_stim()) cmd.say("Stim Packs: not enough HP (it costs 10)");
+								else { F.stim(); cmd.say("Stim Packs"); } } break;
+						case SDLK_z: if (s.fps && !commander && s.fps->mission() && s.fps->alive()) { // the Ghost's sniper scope
+								if (!s.fps->ghost()) { cmd.say("Only a Ghost has a sniper scope"); break; }
+								bool on = !s.fps->scope_wanted(); s.fps->scope(on); cmd.say(on ? "Scope up: three times the damage, half the rate, a slow walk" : "Scope down"); } break;
 						case SDLK_r: if (s.net()) { cmd.say("No restart in a multiplayer game"); break; } s.open(assets, a); make_td(); if (s.fps && commander) { commander = false; set_topdown(false); } pick = Pick{}; v.follow = nullptr; watch_slot = -1; /* the old game's units are gone: drop pointers into it */ v.spawn(*s.r); begin_game_view(); acc = 0; moving = false; firing = false; last_shots = 0; last_hp = -1; dead_seen = false; flash = 0; fx.reset(); last_tgt = nullptr; objectives_seen = -1; show_objectives = true; build_menu(); break;
 						case SDLK_F12: if (topdown) save_ppm(bwgame::format("fp_shot_%03d.ppm", shots++), td_fb, td->width(), td->height()); else save_ppm(bwgame::format("fp_shot_%03d.ppm", shots++), fb, a.rw, a.rh); break;
 						case SDLK_m: if (s.models) { // cycle sprites only -> 3D buildings -> 3D buildings and units
@@ -1196,6 +1238,8 @@ int main(int argc, char** argv) {
 				}
 			}
 			if (menu.open && (!s.fps || commander || topdown || !s.fps->alive())) menu.close(); // the menu is the hero's, in first person
+			if (s.fps && s.fps->scope_wanted() && (commander || !s.fps->alive())) s.fps->scope(false); // the scope is the hero's too
+			{ double want = s.fps && s.fps->scope_wanted() ? a.rp.fov / kScopeZoom : a.rp.fov; if (s.r->params().fov != want) s.r->set_fov(want); } // the scope zooms the view
 			if (s.fps && !commander) s.fps->set_trigger(firing && fire_ready); // the weapon fires only while the trigger is held on a target in range
 			// simulation
 			// Multiplayer: while the other player's game has not caught up (lockstep) the time goes, rather than piling up to be
@@ -1297,6 +1341,12 @@ int main(int argc, char** argv) {
 				fx.draw(ren, dst, a.rw, a.rh, *s.r, v.cam, dst.x + dst.w * 60 / 100, dst.y + dst.h * 80 / 100); // from the gun's muzzle
 				if (flash > 0) { SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND); SDL_SetRenderDrawColor(ren, 200, 0, 0, (Uint8)(flash / 0.35 * 110)); SDL_RenderFillRect(ren, &dst); }
 				if (!s.fps->alive()) { SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND); SDL_SetRenderDrawColor(ren, 90, 0, 0, 150); SDL_RenderFillRect(ren, &dst); }
+				if (s.fps->scope_wanted() && s.fps->alive()) { // the scope: black outside a circle, thin cross hairs
+					const int cx = dst.x + dst.w / 2, cy = dst.y + dst.h / 2, rad = std::min(dst.w, dst.h) * 46 / 100;
+					SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE); SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+					for (int y = dst.y; y < dst.y + dst.h; ++y) { int dy = y - cy, half = std::abs(dy) >= rad ? -1 : (int)std::sqrt((double)rad * rad - (double)dy * dy);
+						SDL_Rect l{dst.x, y, half < 0 ? dst.w : cx - half - dst.x, 1}, r{cx + half, y, dst.x + dst.w - cx - half, 1}; SDL_RenderFillRect(ren, &l); if (half >= 0) SDL_RenderFillRect(ren, &r); }
+					SDL_SetRenderDrawColor(ren, 10, 10, 10, 255); SDL_RenderDrawLine(ren, cx - rad, cy, cx - 12, cy); SDL_RenderDrawLine(ren, cx + 12, cy, cx + rad, cy); SDL_RenderDrawLine(ren, cx, cy - rad, cx, cy - 12); SDL_RenderDrawLine(ren, cx, cy + 12, cx, cy + rad); }
 			}
 			// HUD
 			cmd.msg_t = std::max(0.0, cmd.msg_t - dt);
@@ -1310,9 +1360,16 @@ int main(int argc, char** argv) {
 					} else if (s.mission) { // the mission: its timer, messages, objectives, what it could not run
 						Mission& M = *s.mission;
 						if (M.countdown() >= 0) hud.text_center(dst.x + dst.w / 2, dst.y + pad, bwgame::format("%02d:%02d%s", M.countdown() / 60, M.countdown() % 60, M.countdown_paused() ? "  (paused)" : ""), yellow);
-						std::vector<std::string> lines; for (auto& m : M.messages()) if (s.frame() - m.frame < 8 * 24) { size_t a0 = 0; for (size_t b = 0; b <= m.text.size(); ++b) if (b == m.text.size() || m.text[b] == '\n') { if (b > a0) lines.push_back(m.text.substr(a0, b - a0)); a0 = b + 1; } }
+						// the messages of the last 8 s, word-wrapped to 70% of the width, the newest six lines, above the HP block
+						std::vector<std::string> lines; const int wrap = dst.w * 7 / 10;
+						auto add_line = [&](const std::string& t) { std::string cur; size_t i = 0;
+							while (i < t.size()) { size_t j = t.find(' ', i); if (j == std::string::npos) j = t.size(); std::string w = t.substr(i, j - i); i = j + 1;
+								if (!cur.empty() && hud.width(cur + " " + w, false) > wrap) { lines.push_back(cur); cur = w; } else cur += (cur.empty() ? "" : " ") + w; }
+							if (!cur.empty()) lines.push_back(cur); };
+						for (auto& m : M.messages()) if (s.frame() - m.frame < 8 * 24) { size_t a0 = 0; for (size_t b = 0; b <= m.text.size(); ++b) if (b == m.text.size() || m.text[b] == '\n') { if (b > a0) add_line(m.text.substr(a0, b - a0)); a0 = b + 1; } }
 						if (lines.size() > 6) lines.erase(lines.begin(), lines.end() - 6);
-						for (size_t i = 0; i < lines.size(); ++i) hud.text(dst.x + pad, dst.y + dst.h - pad - lh * 3 - (int)(lines.size() - i) * lh, lines[i], white);
+						const int msg_bottom = dst.y + dst.h - pad - std::max(10, dst.h / 36) - lh * 3 - 6; // the HP bar, its line and DETECTED below
+						for (size_t i = 0; i < lines.size(); ++i) hud.text(dst.x + pad, msg_bottom - (int)(lines.size() - i) * lh, lines[i], white);
 						if (M.objectives_frame() != objectives_seen) { objectives_seen = M.objectives_frame(); show_objectives = true; }
 						if (show_objectives && !M.objectives().empty()) { int oy = dst.y + pad + sl + 6; hud.text(dst.x + dst.w - pad, oy, "Objectives (O)", yellow, true, true);
 							size_t a0 = 0; const std::string& o = M.objectives(); for (size_t b = 0; b <= o.size(); ++b) if (b == o.size() || o[b] == '\n') { if (b > a0) { oy += sl; hud.text(dst.x + dst.w - pad, oy, o.substr(a0, b - a0), white, true, true); } a0 = b + 1; } }
@@ -1321,7 +1378,7 @@ int main(int argc, char** argv) {
 							hud.text(dst.x + dst.w - pad, sy - sl, "Support (C: menu)", yellow, true, true);
 							for (int c = 0; c < Support::kCalls; ++c) { int n = S.charges(me, c), left = S.seconds_left(me, c);
 								hud.text(dst.x + dst.w - pad, sy + c * sl, bwgame::format("%d  %s  x%d%s", c + 1, Support::title(c), n, left > 0 && n > 0 ? bwgame::format("  (%d s)", left).c_str() : ""), n > 0 && left == 0 ? white : grey, true, true); } }
-						if (!M.unsupported().empty() && s.frame() < 10 * 24) hud.text(dst.x + pad, dst.y + dst.h - pad - lh * 3 - 7 * lh, bwgame::format("This map uses %d trigger kind(s) not supported here; they are skipped (see the console)", (int)M.unsupported().size()), grey, true);
+						if (!M.unsupported().empty() && s.frame() < 10 * 24) hud.text(dst.x + pad, dst.y + dst.h - pad - lh * 4 - 8 * lh, bwgame::format("This map uses %d trigger kind(s) not supported here; they are skipped (see the console)", (int)M.unsupported().size()), grey, true);
 						Mission::End e = M.end(); std::string big = e == Mission::End::victory ? "MISSION COMPLETE" : e == Mission::End::defeat ? "MISSION FAILED" : e == Mission::End::draw ? "DRAW" : !F.alive() ? "MISSION FAILED" : "";
 						if (!big.empty()) { hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 3, big, e == Mission::End::victory ? SDL_Color{120, 255, 120, 255} : SDL_Color{255, 90, 90, 255});
 							hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 3 + lh + 4, std::string(e == Mission::End::none ? "Your hero died.  " : "") + "Press R to play the mission again", white, true); }
@@ -1330,6 +1387,11 @@ int main(int argc, char** argv) {
 					SDL_SetRenderDrawColor(ren, 20, 20, 20, 255); SDL_Rect bg{bx - 2, by - 2, bw + 4, bh + 4}; SDL_RenderFillRect(ren, &bg);
 					double f = std::max(0.0, std::min(1.0, (double)hp / mx)); SDL_SetRenderDrawColor(ren, f > 0.5 ? 60 : 220, f > 0.5 ? 200 : f > 0.25 ? 170 : 40, 40, 255); SDL_Rect fg{bx, by, (int)(bw * f), bh}; SDL_RenderFillRect(ren, &fg);
 					hud.text(bx, by - lh, bwgame::format("HP %d / %d", hp, mx), white);
+					if (F.alive() && F.max_energy() > 0) { // a caster hero (the Ghost): its energy, and whether it is cloaked or scoped
+						int ex = bx + bw + 14; double ef = std::max(0.0, std::min(1.0, (double)F.energy() / F.max_energy()));
+						SDL_SetRenderDrawColor(ren, 20, 20, 20, 255); SDL_Rect ebg{ex - 2, by - 2, bw / 2 + 4, bh + 4}; SDL_RenderFillRect(ren, &ebg);
+						SDL_SetRenderDrawColor(ren, 150, 90, 230, 255); SDL_Rect efg{ex, by, (int)(bw / 2 * ef), bh}; SDL_RenderFillRect(ren, &efg);
+						hud.text(ex, by - lh, bwgame::format("Energy %d / %d%s%s", F.energy(), F.max_energy(), F.cloaked() ? "   CLOAKED" : "", F.scope_wanted() ? "   SCOPE" : ""), F.cloaked() ? cyan : white); }
 					if (s.behavior && F.alive()) { bool d = s.behavior->detected(); hud.text(bx, by - lh * 2, d ? "DETECTED" : "UNDETECTED", d ? SDL_Color{255, 80, 70, 255} : grey); }
 					if (!F.alive() && !s.mission) { hud.text(dst.x + dst.w / 2 - 110, dst.y + dst.h / 2 - lh, "YOU DIED", SDL_Color{255, 90, 90, 255}); hud.text(dst.x + dst.w / 2 - 130, dst.y + dst.h / 2 + 4, s.net() ? std::string(bwgame::format("Back in %d s", (F.respawn_in() + 23) / 24)) : std::string("Press R to restart"), white, true); }
 				} else if (s.inspecting) {
@@ -1439,7 +1501,8 @@ int main(int argc, char** argv) {
 					if (topdown && s.live()) L = {"LMB select (drag: a box of your units)   RMB order the selection", "T worker   Y combat unit   B supply at the mouse   X stop   E into the selected unit", "WASD / arrows / the window edge scroll   wheel zoom   MMB drag   minimap: click to move, RMB to order", std::string("V first person") + (s.fps ? "   F your hero" : "")};
 					else if (topdown) L = {"LMB follow a unit   WASD / arrows / edge scroll   wheel zoom   MMB drag   minimap click", s.watch ? "1 / 2 a player's eyes   0 all of it   P pause   = / - speed" : "TAB next unit   F free   P pause   = / - speed   R restart", "V first person"};
 					else if (s.fps && !commander) L = {s.fps->direct() ? "WASD walk (free movement: walk and shoot at once)" : "WASD move (StarCraft move orders; the hero stands still to shoot)", "Mouse aim   LMB (hold) fire   RMB walk to the crosshair", s.net() ? "F command your base from above (your hero fights on its own)" : "V / F command from above (the hero fights on its own)   F back into it", s.net() ? "Q leave the game (the other player wins)" : "R restart   P pause   = / - speed"};
-					if (s.mission && !topdown && !commander) { L.push_back("1 / 2 / 3 scan / supply drop / airstrike at the crosshair   C the command menu   G Stim Packs"); L.push_back("O the mission's objectives"); }
+					if (s.mission && !topdown && !commander) { L.push_back("1 / 2 / 3 scan / supply drop / airstrike at the crosshair   C the command menu");
+						L.push_back(s.fps && s.fps->ghost() ? "G cloak / decloak (Personnel Cloaking: energy; detectors still see you)   Z sniper scope (x3 damage, half the rate, a slow walk)" : "G Stim Packs"); L.push_back("O the mission's objectives"); }
 					if (s.director && s.fps && !topdown && !commander) L.push_back("C the command menu: 1-9 a page, A-Z an entry, a number how many (Shift keeps that many), Backspace / RMB back, Esc close");
 					else if (s.inspecting) L = {"Mouse / A / D turn around the unit   W / S / wheel distance", "Space stop the circling   Up / Down eye height   R reset"};
 					else if (s.live()) L = {"LMB select under the crosshair (Shift adds)   RMB order (move, attack, gather, rally)", "E possess / release the selected unit (WASD drives it)   TAB next unit   F free camera", "T worker   Y combat unit   B supply at the crosshair   X stop", s.net() ? "F back to your hero   V from above" : "P pause   = / - speed   R restart   V top-down"};
@@ -1457,7 +1520,7 @@ int main(int argc, char** argv) {
 						hud.text(dst.x + dst.w - pad, py + sl * (int)(i + 1), line + (e.status.empty() ? "" : "   " + e.status), white, true, true); }
 					if (D.main_minerals_left() < 0.25 && !D.expanding()) hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 4, "Main base minerals running low: time to expand", yellow, true); }
 				if (!s.note.empty() && s.frame() < 15 * 24) hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 4 + lh, s.note, yellow, true);
-				if (cmd.msg_t > 0) hud.text(dst.x + dst.w / 2 - 150, dst.y + dst.h - pad - lh * 4 - sl, cmd.msg, cyan);
+				if (cmd.msg_t > 0) hud.text_center(dst.x + dst.w / 2, dst.y + dst.h * 68 / 100, cmd.msg, cyan); // below the crosshair, clear of the mission's messages
 				hud.text(dst.x + dst.w - pad, dst.y + pad, s.net() ? std::string(bwgame::format("%.0f fps  latency %d", fps, s.game->latency())) + (s.game->rtt_ms() > 0 ? bwgame::format("  ping %.0f ms", s.game->rtt_ms()).c_str() : "") : std::string(bwgame::format("%.0f fps  x%.3g%s%s", fps, speed, paused ? "  PAUSED" : "", s.done() ? "  END" : "")), grey, true, true);
 				if (topdown) hud.text(dst.x + dst.w - pad, dst.y + dst.h - pad - sl, std::string(s.live() ? "LMB select (drag: box)  RMB order  T worker  Y combat  B supply at the mouse  X stop  E into the unit" : s.watch ? "LMB follow a unit  1 / 2 a player's eyes  0 all  P pause  =/- speed" : "LMB follow a unit  TAB next  F free  P pause  =/- speed  R restart")
 					+ "  WASD/edge scroll  wheel zoom  V first person" + (s.fps ? "  F your hero" : ""), grey, true, true);

@@ -105,6 +105,23 @@ public:
 	bool stim_researched() { unit_t* p = player(); return p && g_.fn().player_has_researched(p->owner, TechTypes::Stim_Packs); }
 	bool stimmed() { unit_t* p = player(); return p && p->stim_timer > 0; }
 	void stim() { ActionWriter m; m.u8(Game::kChanFps).u8(kMsgStimCall); g_.custom(m); }
+	// The Ghost (ghost-spec-ops): a hero that is a Ghost (Terran_Ghost, Kerrigan, Stukov, Duran) cloaks with Personnel
+	// Cloaking, StarCraft's own: it needs the research (heroes do not), costs the tech's energy (25) and drains energy while
+	// it lasts, and only detectors see the hero then. A command, applied on the hero alone.
+	bool ghost() { unit_t* p = player(); return p && g_.fn().unit_is_ghost(p); }
+	bool can_cloak() { unit_t* p = player(); return p && !g_.fn().unit_dying(p) && g_.fn().unit_is_ghost(p) && g_.fn().unit_can_use_tech(p, g_.fn().get_tech_type(TechTypes::Personnel_Cloaking)); }
+	bool cloaked() { unit_t* p = player(); return p && g_.fn().u_requires_detector(p); }
+	int cloak_cost() { return g_.fn().get_tech_type(TechTypes::Personnel_Cloaking)->energy_cost; }
+	int energy() { unit_t* p = player(); return p ? (int)p->energy.integer_part() : 0; }
+	int max_energy() { unit_t* p = player(); return p && g_.fn().ut_has_energy(p) ? (int)g_.fn().unit_max_energy(p).integer_part() : 0; }
+	void cloak(bool on) { ActionWriter m; m.u8(Game::kChanFps).u8(kMsgCloak).u8(on ? 1 : 0); g_.custom(m); }
+	// The Ghost's sniper scope (Z). While it is up, the hero's shots deal kScopeDamage% of their damage at kScopeRange% of
+	// their range and cool down kScopeCooldown% as long, and it walks at kScopeSpeed% of its top speed: a slow, deadly
+	// shot from far off. A command (the simulation's state); the local view zooms at once (scope_wanted).
+	static constexpr int kScopeDamage = 300, kScopeRange = 150, kScopeCooldown = 200, kScopeSpeed = 50;
+	void scope(bool on) { if (on == scope_sent_) return; scope_sent_ = on; ActionWriter m; m.u8(Game::kChanFps).u8(kMsgScope).u8(on ? 1 : 0); g_.custom(m); }
+	bool scope_wanted() const { return scope_sent_; }                                        // the last request (the view)
+	bool scoped(int slot) const { return slot >= 0 && slot < 8 && heroes_[slot].scoped; } // the simulation's state
 	// fp_support.h: its command kind is handed over here, and its state goes into the FPS layer's hash.
 	enum : uint8_t { kMsgSupportCall = 7, kMsgStimCall = 8 };
 	std::function<void(int, data_loading::data_reader_le&)> on_support;
@@ -129,7 +146,9 @@ public:
 	// Weapon range in pixels against `target` (none: ground targets), OpenBW's own value including upgrades.
 	double range(const unit_t* u, const unit_t* target = nullptr) {
 		const weapon_type_t* w = weapon_for(u, target); if (!w) return 0;
-		int r = g_.fn().weapon_max_range(u, w); return mission_ && direct_ && is_hero(u) ? (double)((int64_t)r * range_pct_ / 100) : r; // order mode: OpenBW's attack code reads the data, untuned in a mission
+		int64_t r = g_.fn().weapon_max_range(u, w); if (mission_ && direct_ && is_hero(u)) r = r * range_pct_ / 100; // order mode: OpenBW's attack code reads the data, untuned in a mission
+		if (scoped_unit(u)) r = r * kScopeRange / 100;
+		return (double)r;
 	}
 	// Units we may still target. Callers can hold a pointer from an earlier frame (the crosshair pick is made before the
 	// next simulation step); a unit killed since keeps its slot but loses its sprite, so check at the moment of use.
@@ -250,17 +269,18 @@ public:
 	bool view_blocked_by_unit() const { return view_unit_block_; }
 
 private:
-	enum : uint8_t { kMsgTrigger = 1, kMsgMiss = 2, kMsgMove = 3, kMsgGoal = 4, kMsgHalt = 5, kMsgShoot = 6 };
+	enum : uint8_t { kMsgTrigger = 1, kMsgMiss = 2, kMsgMove = 3, kMsgGoal = 4, kMsgHalt = 5, kMsgShoot = 6, kMsgCloak = 9, kMsgScope = 10 };
 	// Free movement state of one hero: position (1/256 px), velocity (1/256 px per frame), input direction (OpenBW
 	// direction units, 0 = north, 64 = east; -1 = none), walk target (px).
 	struct Mover { int x = 0, y = 0, vx = 0, vy = 0, dir = -1; bool goal = false; int gx = 0, gy = 0; };
-	struct Hero { unit_id id{}; int trigger = kTriggerUp; int respawn_at = -1; Mover m; bool walking = false, was_free = false; int shot_frame = -100; };
+	struct Hero { unit_id id{}; int trigger = kTriggerUp; int respawn_at = -1; Mover m; bool walking = false, was_free = false, scoped = false; int shot_frame = -100; };
 	// A movement command of the local player, sent but maybe not applied yet (frame: the one whose step applies it).
 	struct Input { int frame; int kind, a, b; };
 
 	void tick_hero(int s) {
 		Hero& h = heroes_[s]; unit_t* p = g_.fn().get_unit(h.id);
 		if (!p) {
+			h.scoped = false;
 			if (!versus_ || !g_.fn().player_slot_active(s)) return; // waves: death ends the run; a player who left keeps no hero
 			if (h.respawn_at < 0) { h.respawn_at = g_.frame() + kRespawnFrames; if (s == g_.owner()) ++deaths; else ++kills; }
 			else if (g_.frame() >= h.respawn_at) {
@@ -302,9 +322,17 @@ private:
 			direction_t d = g_.fn().xy_direction(t->sprite->position - p->sprite->position);
 			g_.fn().set_unit_heading(p, d); h.shot_frame = g_.frame();
 			int amount = mission_ && direct_ ? std::max(1, w->damage_amount * damage_pct_ / 100) : w->damage_amount;
+			if (h.scoped) amount = amount * kScopeDamage / 100;
 			g_.fn().weapon_deal_damage(w, fp8::integer(amount), 1, t, d, p, slot);
 		}
 		else if (kind == kMsgSupportCall) { if (on_support) on_support(slot, r); }
+		else if (kind == kMsgCloak) { // as StarCraft's Cloak and Decloak actions, on the hero alone
+			bool on = r.get<uint8_t>() != 0; unit_t* p = g_.fn().get_unit(h.id); const tech_type_t* t = g_.fn().get_tech_type(TechTypes::Personnel_Cloaking);
+			if (!p || g_.fn().unit_dying(p) || !g_.fn().unit_is_ghost(p) || !g_.fn().unit_can_use_tech(p, t)) return;
+			if (on && !g_.fn().u_requires_detector(p) && p->energy >= fp8::integer(t->energy_cost)) { p->energy -= fp8::integer(t->energy_cost); g_.fn().set_secondary_order(p, g_.fn().get_order_type(Orders::Cloak)); }
+			else if (!on && g_.fn().u_requires_detector(p)) g_.fn().set_secondary_order(p, g_.fn().get_order_type(Orders::Decloak));
+		}
+		else if (kind == kMsgScope) { bool on = r.get<uint8_t>() != 0; unit_t* p = g_.fn().get_unit(h.id); h.scoped = on && p && g_.fn().unit_is_ghost(p); }
 		else if (kind == kMsgStimCall) { // as StarCraft's Stim Packs action, on the hero alone
 			unit_t* p = g_.fn().get_unit(h.id);
 			if (!p || g_.fn().unit_dying(p) || !g_.fn().unit_can_use_tech(p, g_.fn().get_tech_type(TechTypes::Stim_Packs)) || p->hp <= fp8::integer(10)) return;
@@ -313,7 +341,9 @@ private:
 		}
 	}
 	// A mission hero's cooldown is tuned here (its weapon data is shared); elsewhere the data itself was tuned at spawn.
-	int cooldown_of(const weapon_type_t* w, const unit_t* p) const { int c = mission_ && direct_ ? std::max(1, w->cooldown * 100 / fire_rate_) : w->cooldown; return p && p->stim_timer ? std::max(1, c / 2) : c; }
+	int cooldown_of(const weapon_type_t* w, const unit_t* p) const { int c = mission_ && direct_ ? std::max(1, w->cooldown * 100 / fire_rate_) : w->cooldown; if (scoped_unit(p)) c = c * kScopeCooldown / 100; return p && p->stim_timer ? std::max(1, c / 2) : c; }
+	// Whether unit p is a hero whose scope is up.
+	bool scoped_unit(const unit_t* p) const { return p && p->owner < 8 && heroes_[p->owner].scoped && g_.fn().get_unit(heroes_[p->owner].id) == p; }
 	bool is_hero(const unit_t* u) const { for (int s : slots_) if (heroes_[s].id.raw_value && g_.fn().get_unit(heroes_[s].id) == u) return true; return false; }
 	// Weapon range check in integers (both games of a two-player game must agree on it).
 	bool reaches(const unit_t* p, const unit_t* t) {
@@ -365,7 +395,8 @@ private:
 		if (push) {
 			m.vx += (int)ax; m.vy += (int)ay;
 			int64_t sp = isqrt((int64_t)m.vx * m.vx + (int64_t)m.vy * m.vy);
-			const int top = u && u->stim_timer ? top_speed_ * 3 / 2 : top_speed_; // Stim Packs: half again
+			int top = u && u->stim_timer ? top_speed_ * 3 / 2 : top_speed_; // Stim Packs: half again
+			if (scoped_unit(u)) top = top * kScopeSpeed / 100;                // the scope: a slow walk
 			if (sp > top) { m.vx = (int)((int64_t)m.vx * top / sp); m.vy = (int)((int64_t)m.vy * top / sp); }
 		} else {
 			m.vx = m.vx * kFriction / 256; m.vy = m.vy * kFriction / 256;
@@ -452,7 +483,7 @@ private:
 	uint32_t hash() const {
 		uint32_t v = 2166136261u; auto add = [&](uint32_t x) { v ^= x; v *= 16777619u; };
 		for (int s : slots_) { const Hero& h = heroes_[s]; const Mover& m = h.m;
-			add(h.id.raw_value); add(h.trigger); add(h.respawn_at); add(m.x); add(m.y); add(m.vx); add(m.vy); add(m.dir); add(m.goal); add(m.gx); add(m.gy); add(h.walking); }
+			add(h.id.raw_value); add(h.trigger); add(h.respawn_at); add(m.x); add(m.y); add(m.vx); add(m.vy); add(m.dir); add(m.goal); add(m.gx); add(m.gy); add(h.walking); add(h.scoped); }
 		add(fire_rate_); add(range_pct_); add(damage_pct_);
 		if (support_hash) add(support_hash());
 		return v;
@@ -502,7 +533,7 @@ private:
 	Game& g_; std::mt19937 rng_; int fire_rate_, range_pct_, speed_pct_; bool direct_, versus_; int top_speed_ = kTopSpeed; bool mission_ = false; int damage_pct_ = 100;
 	bool predicting_ = false, view_unit_block_ = false; std::array<int, 8> unit_block_frame_{-1000000, -1000000, -1000000, -1000000, -1000000, -1000000, -1000000, -1000000};
 	std::array<Hero, 8> heroes_{}; std::vector<int> slots_; std::array<bool, 130> tuned_{};
-	int sent_trigger_ = kTriggerUp; const unit_t* pending_target_ = nullptr; int busy_until_ = 0;
+	int sent_trigger_ = kTriggerUp; const unit_t* pending_target_ = nullptr; int busy_until_ = 0; bool scope_sent_ = false;
 	int want_dir_ = -1, sent_dir_ = -1; std::vector<Input> pending_; FpsKinds roster_{};
 	std::vector<unit_id> enemy_ids_; int next_wave_frame_ = 0, last_cooldown_ = 0;
 };

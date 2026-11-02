@@ -36,6 +36,7 @@ run inspect --inspect
 run director --game "(2)Bottleneck" --produce marine:2
 run skirmish --game "(2)Bottleneck" --skirmish
 run mission-demo --game "out/missions/fp demo mission.scm" --mission
+run mission-ghost --game "out/missions/fp outpost raid.scm" --mission
 
 # multiplayer: both games at once, then the recording the host wrote
 if [[ -z "$filter" || "multiplayer" == *"$filter"* || "host" == *"$filter"* || "watch" == *"$filter"* ]]; then
