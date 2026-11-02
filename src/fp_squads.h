@@ -39,7 +39,7 @@ public:
 		for (unit_t& u : g_.st().player_units[me_]) if (combat(&u) && !member_.count(uid(&u))) join(&u, kBravo);
 		unit_t* hero = f_ ? f_->hero(me_) : nullptr;
 		for (int s = 0; s < kSquads; ++s) {
-			Ord& o = orders_[s]; std::vector<unit_t*> all = members(s); if (all.empty()) { o.pending = o.pending && false; continue; }
+			Ord& o = orders_[s]; std::vector<unit_t*> all = members(s); if (all.empty()) { o.pending = false; continue; } // nobody to tell: newcomers get the standing order
 			xy target = o.at; Orders kind = o.kind == kMove ? Orders::Move : o.kind == kHold ? Orders::HoldPosition : Orders::AttackMove;
 			if (o.kind == kFollow) { if (!hero) continue; target = hero->sprite->position; }
 			if (o.kind == kDefend) { unit_t* b = base(); if (!b) continue; target = b->sprite->position; }

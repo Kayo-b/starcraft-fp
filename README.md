@@ -256,8 +256,8 @@ shimmer). 1280x800 by default (twice `--res`: the HD art has 4 texels per map pi
 
 ## Tests
 `make test DATA_DIR=... MAP=".../(2)Bottleneck.scm" MOD_DIR=.../W40K_Boltgun_Doom_a0.9.1` runs the headless suites: `fp_terraintest` (the terrain
-model against OpenBW's walkability and ground heights; `TERRAIN_MAPS=...` adds maps), `fp_gametest` (RTS orders, determinism),
-`fp_fpstest` (arena, waves, enemy AI, fire/trigger/range, death, units drawn between frames, the hero's sight following it into the fog), `fp_fogtest` (the fog of war drawn
+model against OpenBW's walkability and ground heights; `TERRAIN_MAPS=...` adds maps), `fp_gametest` (RTS orders, determinism, a damaged recording refused),
+`fp_fpstest` (arena, waves, enemy AI, fire/trigger/range, death, units drawn between frames, the hero's sight following it into the fog, who is a target: every non-allied player's units, a flyer only with an air weapon), `fp_fogtest` (the fog of war drawn
 for one player: terrain brightness and its fade, a building remembered and forgotten, cloaked and burrowed units, detection,
 the cost per frame; a third argument writes its frames as PPMs), `fp_topdowntest` (the top-down view on a Zerg start: the ground is the map's HD tile art texel for texel, creep is drawn with the
 tileset's creep tiles and its edges, every pixel written, StarCraft's drawing order (south over north, air over ground) and picking by
@@ -270,10 +270,13 @@ prediction matching the simulation on every frame; over a relay holding everythi
 round trip and both games, paced as the window paces them, keeping up with the clock, and falling behind with a latency too short;
 the latency table and the waiting indicator's timing; every game recorded and played back, the full game, the one a player leaves and
 free movement, plus a single-player FPS game, each frame's state as recorded; built with AddressSanitizer), `fp_trigtest` (mission scenarios
-built over the map load raw and as .scm, mission setup, the hero, per-hero tuning, unsupported triggers, all parity maps Victory, determinism),
+built over the map load raw and as .scm, mission setup, the hero, per-hero tuning, unsupported triggers, all parity maps Victory, enemy behaviour (an allied player's squad leaving the hero alone), determinism),
 `fp_aitest` (the skirmish AI: its build by 10 minutes, a wave at your base, your selection untouched, two runs equal, difficulty),
 `fp_dirtest` (the tech table against OpenBW, the economy, a tech path from a bare base, placement, list order, maintain, expansion, the
 selection put back; the command menu's keys and counts; the command icons decoded, malformed files refused), `fp_assettest` (PNG/OGG decode vs independent values, mixer).
+Play tests: `tools/playtests.sh` runs every window self-test below, single player and multiplayer (a host and a joiner on
+localhost, then the host's recording watched), one line each and a summary; `tools/playtests.sh NAME` runs the ones whose
+name contains NAME; the logs go to `out/playtests/`.
 Window tests (they open a window briefly): `fp_play ... --selftest-input` for replay, `--game MAP` and `--game MAP --fps --weapons MOD_DIR`
 (use `SDL_AUDIODRIVER=dummy` to stay silent); `--autotest` checks collision against OpenBW `is_walkable`. Multiplayer: start
 `--game MAP --host PORT --selftest-input` and `--game MAP --join 127.0.0.1:PORT --selftest-input` together; both must pass

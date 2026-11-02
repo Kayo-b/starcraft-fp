@@ -119,9 +119,16 @@ public:
 	int player_hp() { unit_t* p = player(); return p ? (int)p->hp.integer_part() : 0; }
 	int player_max_hp() { unit_t* p = player(); return p ? (int)p->unit_type->hitpoints.integer_part() : 0; }
 
-	// Weapon range in pixels against ground targets (OpenBW's own value, including upgrades).
-	double range(const unit_t* u) {
-		const weapon_type_t* w = u->unit_type->ground_weapon.operator->(); if (!w) return 0;
+	// The weapon unit u fires at `target`: its air weapon at a flyer, its ground weapon otherwise (nullptr: it has none for
+	// that target, e.g. a Zealot at a flyer). Without a target, the ground weapon, else the air one.
+	const weapon_type_t* weapon_for(const unit_t* u, const unit_t* target = nullptr) const {
+		const weapon_type_t* g = u->unit_type->ground_weapon.operator->(); const weapon_type_t* a = u->unit_type->air_weapon.operator->();
+		if (!target) return g ? g : a;
+		return g_.fn().u_flying(target) ? a : g;
+	}
+	// Weapon range in pixels against `target` (none: ground targets), OpenBW's own value including upgrades.
+	double range(const unit_t* u, const unit_t* target = nullptr) {
+		const weapon_type_t* w = weapon_for(u, target); if (!w) return 0;
 		int r = g_.fn().weapon_max_range(u, w); return mission_ && direct_ && is_hero(u) ? (double)((int64_t)r * range_pct_ / 100) : r; // order mode: OpenBW's attack code reads the data, untuned in a mission
 	}
 	// Units we may still target. Callers can hold a pointer from an earlier frame (the crosshair pick is made before the
@@ -129,8 +136,12 @@ public:
 	bool targetable(const unit_t* u) const { return u && u->sprite && !g_.fn().unit_dying(u); }
 	// Enemy unit the crosshair is on, if it is in weapon range.
 	bool in_range(const unit_t* target) { unit_t* p = player(); return p && targetable(target) && reaches(p, target); }
-	// An enemy the local player can target: not cloaked or burrowed out of their detection (StarCraft rules).
-	bool is_enemy(const unit_t* u) const { return targetable(u) && u->owner == g_.enemy() && !g_.fn().unit_is_undetected(u, g_.owner()); }
+	// An enemy the local player can target: a unit of a player it is not allied with (any of them: a mission can have
+	// several), not cloaked or burrowed out of their detection (StarCraft rules), and one the hero's weapon can hit.
+	bool is_enemy(const unit_t* u) {
+		if (!targetable(u) || !g_.hostile(g_.owner(), u->owner) || g_.fn().unit_is_undetected(u, g_.owner())) return false;
+		unit_t* p = player(); return !p || weapon_for(p, u) != nullptr;
+	}
 
 	enum class ShotResult { none, hit, miss };
 
@@ -143,9 +154,9 @@ public:
 		// on dead targets (it throws), so check at the moment of use.
 		if (!target || g_.fn().unit_dead(target) || g_.fn().unit_dying(target)) return ShotResult::none;
 		unit_t* p = player(); if (!p || !is_enemy(target)) return ShotResult::none;
-		if (p->ground_weapon_cooldown > kHold) return ShotResult::none; // kHold is our artificial no-auto-fire floor, not a real cooldown
+		if (cooldown(p) > kHold) return ShotResult::none; // kHold is our artificial no-auto-fire floor, not a real cooldown
 		if (g_.frame() < busy_until_) return target == pending_target_ ? ShotResult::hit : ShotResult::none; // a command is on its way
-		const weapon_type_t* w = p->unit_type->ground_weapon.operator->();
+		const weapon_type_t* w = weapon_for(p, target);
 		if (!w) return ShotResult::none;
 		if (!in_range(target)) { // out of weapon range: the bolt cannot reach; take the shot and miss
 			ActionWriter m; m.u8(Game::kChanFps).u8(kMsgMiss); g_.custom(m);
@@ -259,9 +270,9 @@ private:
 			return;
 		}
 		if (direct_) steer(h, p);
-		else if (s == g_.owner() && (int)p->ground_weapon_cooldown > last_cooldown_ && (int)p->ground_weapon_cooldown > kHold) ++shots; // a real attack, not our hold
+		else if (s == g_.owner() && cooldown(p) > last_cooldown_ && cooldown(p) > kHold) ++shots; // a real attack, not our hold
 		if (direct_ ? h.trigger != kTriggerFree : h.trigger == kTriggerUp) { if (p->ground_weapon_cooldown < kHold) p->ground_weapon_cooldown = kHold; if (p->air_weapon_cooldown < kHold) p->air_weapon_cooldown = kHold; }
-		if (s == g_.owner()) last_cooldown_ = (int)p->ground_weapon_cooldown;
+		if (s == g_.owner()) last_cooldown_ = cooldown(p);
 	}
 	// A command from player `slot` (single player: at once; two-player game: inside the frame, in both games).
 	void on_message(int slot, data_loading::data_reader_le& r) {
@@ -270,8 +281,8 @@ private:
 		Hero& h = heroes_[slot];
 		if (kind == kMsgTrigger) { int m = r.get<uint8_t>(); h.trigger = m <= kTriggerFree ? m : kTriggerUp; }
 		else if (kind == kMsgMiss) { // the out-of-range shot spends the weapon's cooldown like a real one
-			unit_t* p = g_.fn().get_unit(h.id); const weapon_type_t* w = p ? p->unit_type->ground_weapon.operator->() : nullptr;
-			if (p && w && p->ground_weapon_cooldown <= kHold) { p->ground_weapon_cooldown = cooldown_of(w, p); if (slot == g_.owner()) ++misses; }
+			unit_t* p = g_.fn().get_unit(h.id); const weapon_type_t* w = p ? weapon_for(p) : nullptr;
+			if (p && w && cooldown(p) <= kHold) { set_cooldown(p, cooldown_of(w, p)); if (slot == g_.owner()) ++misses; }
 		}
 		else if (kind == kMsgMove || kind == kMsgGoal || kind == kMsgHalt) {
 			Input e{0, kind, 0, 0};
@@ -282,10 +293,11 @@ private:
 		}
 		else if (kind == kMsgShoot) { // direct mode: the shot lands now; the target may have died, walked out of range or cloaked since
 			unit_t* t = g_.fn().get_unit(unit_id((uint16_t)r.get<uint16_t>()));
-			unit_t* p = g_.fn().get_unit(h.id); const weapon_type_t* w = p ? p->unit_type->ground_weapon.operator->() : nullptr;
-			if (!p || !w || h.trigger == kTriggerFree || g_.fn().unit_dying(p) || !targetable(t) || t->owner == slot || t->owner >= 8 || g_.fn().unit_is_undetected(t, slot)) return;
-			if (p->ground_weapon_cooldown > kHold) return;
-			p->ground_weapon_cooldown = cooldown_of(w, p);
+			unit_t* p = g_.fn().get_unit(h.id);
+			if (!p || h.trigger == kTriggerFree || g_.fn().unit_dying(p) || !targetable(t) || !g_.hostile(slot, t->owner) || g_.fn().unit_is_undetected(t, slot)) return;
+			const weapon_type_t* w = weapon_for(p, t);
+			if (!w || cooldown(p) > kHold) return;
+			set_cooldown(p, cooldown_of(w, p));
 			if (!reaches(p, t)) { if (slot == g_.owner()) ++misses; return; }
 			direction_t d = g_.fn().xy_direction(t->sprite->position - p->sprite->position);
 			g_.fn().set_unit_heading(p, d); h.shot_frame = g_.frame();
@@ -306,9 +318,12 @@ private:
 	// Weapon range check in integers (both games of a two-player game must agree on it).
 	bool reaches(const unit_t* p, const unit_t* t) {
 		int64_t dx = t->sprite->position.x - p->sprite->position.x, dy = t->sprite->position.y - p->sprite->position.y;
-		int64_t r = (int64_t)range(p) + t->unit_type->dimensions.to.x;
+		int64_t r = (int64_t)range(p, t) + t->unit_type->dimensions.to.x;
 		return dx * dx + dy * dy <= r * r;
 	}
+	// The hero's cooldown: one for both weapons (a shot at a flyer waits as long as one at the ground, as for a Marine).
+	static int cooldown(const unit_t* p) { return std::max((int)p->ground_weapon_cooldown, (int)p->air_weapon_cooldown); }
+	static void set_cooldown(unit_t* p, int c) { p->ground_weapon_cooldown = c; p->air_weapon_cooldown = c; }
 
 	// ---- free movement ----
 	static int direction_of(double ix, double iy) { // map-space vector -> OpenBW direction (local input only)
@@ -448,9 +463,9 @@ private:
 		unit_t* u = g_.spawn(fps_player_unit(g_.st().players[s].race), g_.start_location(s), s);
 		if (!u) return nullptr;
 		reset_mover(heroes_[s], u);
-		// Hero weapon tuning: fire rate and range are scaled on the hero's own weapon entry (used by no other unit), once per
+		// Hero weapon tuning: fire rate and range are scaled on the hero's own weapon entries (used by no other unit), once per
 		// weapon. OpenBW's attack logic and weapon_max_range() read these values, so everything downstream follows.
-		if (weapon_type_t* w = const_cast<weapon_type_t*>(u->unit_type->ground_weapon.operator->())) {
+		for (const weapon_type_t* cw : {u->unit_type->ground_weapon.operator->(), u->unit_type->air_weapon.operator->()}) if (weapon_type_t* w = const_cast<weapon_type_t*>(cw)) {
 			if (!tuned_[(size_t)w->id]) {
 				tuned_[(size_t)w->id] = true;
 				w->cooldown = std::max(1, w->cooldown * 100 / fire_rate_);

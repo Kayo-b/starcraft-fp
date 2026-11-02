@@ -209,6 +209,10 @@ int main(int argc, char** argv) {
 			unit_t* z = nullptr; for (unit_t& u : b.r.g->st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Zergling) z = &u;
 			if (z) b.f->fire(z); b.step(12); int after = 0; for (unit_t* u : sq) after += b.b->state(u) == Behavior::kAlert;
 			check(z && before == 0 && after == 4, bwgame::format("heard: the hero's shot 300 px away alerts the squad (%d alert before, %d after)", before, after).c_str()); }
+		  { // allied: a computer player allied with the hero's player (Set Alliance Status) leaves the hero alone in its sight
+			BRun b = make([&](chk::MissionMap& m) { auto& t = m.trigger({7}); t.conditions.push_back({kAlways}); t.actions.push_back({kAlliance, 0, 0, 0, 0, 0, 0, 1}); });
+			b.step(12); auto sq = group(b, cx, cy, 80); b.f->place(sx, sy); b.step(48); int alert = 0; for (unit_t* u : sq) alert += b.b->state(u) == Behavior::kAlert;
+			check(sq.size() == 4 && alert == 0 && !b.b->detected() && b.r.g->st().alliances[7][0] == 1, bwgame::format("allied: a squad whose player is allied with the hero's does not notice it in its sight (%d of %d alert)", alert, (int)sq.size()).c_str()); }
 		  { // from below: a Marine below a plateau's edge does not see the hero on top, within sight range
 			int lx = -1, ly = -1, ux = -1, uy = -1;
 			for (int y = 64; y < 4032 && lx < 0; y += 32) for (int x = 64; x < 4032 && lx < 0; x += 32) {
