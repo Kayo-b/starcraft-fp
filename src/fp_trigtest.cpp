@@ -8,10 +8,12 @@
 #include "fp_parity.h"
 #include "fp_support.h"
 #include "fp_behavior.h"
+#include "fp_squads.h"
 #include "fp_missions.h"
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <set>
 #include <memory>
 
 using namespace fp;
@@ -279,6 +281,50 @@ int main(int argc, char** argv) {
 				check(r.m->end() == Mission::End::victory && said("Dropship's here"), "Outpost Raid: the evac point after that is Victory");
 			};
 			play_outpost(false); play_outpost(true);
+		  } }
+
+		// 10. Raynor's Raiders (raynor-squad): Raynor and his squad, written, loaded, played through by script.
+		{ chk::Scenario sc; std::string why; bool built = raynors_raiders(data_dir, base_map, sc, why);
+		  check(built, "Raynor's Raiders builds over the base map" + (why.empty() ? std::string() : ": " + why));
+		  if (built) {
+			auto play = [&](bool die) {
+				Run r = open_run(sc); Fps f(*r.g, 7, 200, 200, 90, true); unit_t* h = mission_hero(*r.g, *r.m); f.start_mission(h);
+				Support sup(*r.g, f, r.m.get()); Behavior beh(*r.g, f, *r.m, &sup); std::unique_ptr<Squads> sq = mission_squad(*r.g, f, *r.m);
+				r.g->fn().u_set_status_flag(h, unit_t::status_flag_invincible, true);
+				auto step = [&](int n) { for (int i = 0; i < n && r.m->end() == Mission::End::none && f.alive(); ++i) { r.g->step(); f.tick(); sup.tick(); beh.tick(); if (sq) sq->tick(); } };
+				auto said = [&](const char* t) { for (auto& m : r.m->messages()) if (m.text.find(t) != std::string::npos) return true; return false; };
+				auto loc = [&](const char* n) { int id = r.m->location_id(n); auto& a = r.g->st().locations.at(id - 1).area; return xy{(a.from.x + a.to.x) / 2, (a.from.y + a.to.y) / 2}; };
+				step(4);
+				if (die) { r.g->fn().u_set_status_flag(h, unit_t::status_flag_invincible, false); r.g->fn().kill_unit(h); step(30);
+					check(!f.alive() && r.m->end() == Mission::End::none, "Raynor's Raiders: Raynor's death ends the mission as a failure"); return; }
+				int marines = 0, medics = 0; if (sq) for (unit_t* u : sq->members(Squads::kAlpha)) { marines += u->unit_type->id == UnitTypes::Terran_Marine; medics += u->unit_type->id == UnitTypes::Terran_Medic; }
+				const unit_type_t* mt = r.g->fn().get_unit_type(UnitTypes::Terran_Marine);
+				check(h->unit_type->id == UnitTypes::Hero_Jim_Raynor_Marine && h->unit_type->hitpoints > mt->hitpoints && h->unit_type->ground_weapon->damage_amount > mt->ground_weapon->damage_amount,
+				      bwgame::format("Raynor's Raiders: the hero is Jim Raynor, stronger than a Marine (%d HP and %d damage, a Marine %d and %d)", (int)h->unit_type->hitpoints.integer_part(), h->unit_type->ground_weapon->damage_amount, (int)mt->hitpoints.integer_part(), mt->ground_weapon->damage_amount).c_str());
+				check(sq && marines == 5 && medics == 1 && sq->order_of(Squads::kAlpha) == Squads::kFollow && said("Alright, Raiders") && sup.charges(0, Support::kDrop) == 1 && sup.charges(0, Support::kScan) == 1,
+				      bwgame::format("Raynor's Raiders loads: his squad of %d Marines and %d Medic following him; the briefing; a drop and a scan", marines, medics).c_str());
+				// he walks off: the squad follows
+				MapProbe pr(data_dir, base_map); xy at = h->sprite->position; int tx = at.x + 420, ty = at.y + 160; pr.snap(tx, ty, 24, at);
+				f.place(tx, ty); step(12 * 24); int near = 0; if (sq) for (unit_t* u : sq->members(Squads::kAlpha)) near += std::hypot(u->sprite->position.x - tx, u->sprite->position.y - ty) < 260;
+				check(near >= 5, bwgame::format("Raynor's Raiders: Raynor walks 450 px off and his squad follows (%d of 6 within 260 px after 12 s)", near).c_str());
+				// an order: hold, then attack a point; they go there
+				if (sq) sq->order(Squads::kAlpha, Squads::kHold, {0, 0}); step(2 * 24); int holding = 0; if (sq) for (unit_t* u : sq->members(Squads::kAlpha)) holding += u->order_type->id == Orders::HoldPosition;
+				// (the way to the crossing first leads away from it, around a wall: the orders tell, then the distance after a while)
+				xy c = loc("Crossing"); double d0 = 0, d1 = 0; if (sq) for (unit_t* u : sq->members(Squads::kAlpha)) d0 += std::hypot(u->sprite->position.x - c.x, u->sprite->position.y - c.y);
+				if (sq) sq->order(Squads::kAlpha, Squads::kAttack, c); step(24); int aimed = 0; if (sq) for (unit_t* u : sq->members(Squads::kAlpha)) aimed += u->order_type->id == Orders::AttackMove || u->order_type->id == Orders::AttackUnit || u->unit_type->id == UnitTypes::Terran_Medic;
+				step(24 * 24); if (sq) for (unit_t* u : sq->members(Squads::kAlpha)) d1 += std::hypot(u->sprite->position.x - c.x, u->sprite->position.y - c.y);
+				check(holding >= 5 && aimed >= 5 && d1 < d0 * 0.6, bwgame::format("Raynor's Raiders: the squad holds (%d holding), then attacks the crossing (%d attack-moving; %.0f -> %.0f px in total after 25 s)", holding, aimed, d0, d1).c_str());
+				// the crossing cleared: an airstrike; the wave from the nest hunts; the Hatchery down: Victory
+				for (unit_t& u : r.g->st().player_units[7]) if (!r.g->fn().ut_building(&u) && std::hypot(u.sprite->position.x - c.x, u.sprite->position.y - c.y) < 300) r.g->fn().kill_unit(&u);
+				step(3 * 24); check(said("Crossing's clear") && sup.charges(0, Support::kAirstrike) == 1, "Raynor's Raiders: the crossing cleared grants an airstrike");
+				// the waves: three Zerglings from the nest, hunting, every 40 s (sampled each second: the squad soon kills them)
+				int made = 0, hunting = 0; { std::set<uint32_t> seen; for (unit_t& u : r.g->st().player_units[7]) seen.insert(r.g->fn().get_unit_id(&u).raw_value);
+				  for (int sec = 0; sec < 45; ++sec) { step(24); for (unit_t& u : r.g->st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Zergling && !r.g->fn().unit_dying(&u) && seen.insert(r.g->fn().get_unit_id(&u).raw_value).second) { ++made; hunting += beh.hunting(&u); } } }
+				check(made >= 3 && hunting >= 3, bwgame::format("Raynor's Raiders: three Zerglings come from the nest within 45 s, hunting (%d new, %d hunting)", made, hunting).c_str());
+				for (unit_t& u : r.g->st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Hatchery) r.g->fn().kill_unit(&u);
+				step(3 * 24); check(r.m->end() == Mission::End::victory && said("That's the nest"), "Raynor's Raiders: the Hatchery destroyed is Victory");
+			};
+			play(false); play(true);
 		  } }
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "TRIGTEST FAILED" : "TRIGTEST PASSED") << "\n";

@@ -88,10 +88,15 @@ shots, not to the map's other units of its type. The fog of war is on.
   `fp: hunt LOCATION` (that player's units there always know where you are) and `fp: hold LOCATION` (they never leave their posts).
 - **Bundled missions**: `build/missions DATA_DIR "(2)Bottleneck.scm"` writes `out/missions/fp outpost raid.scm` (the Ghost's
   spec-ops mission: cloak past the patrol onto the ridge, an airstrike there, destroy the Dominion outpost's relay turret (a detector:
-  it sees through the cloak), then get to the evac point while the outpost hunts you)
+  it sees through the cloak), then get to the evac point while the outpost hunts you), `fp raynor's raiders.scm` (Jim Raynor,
+  the hero Marine with 200 HP and an 18-damage rifle, leads five Marines and a Medic: clear the Zerg at the crossing (an airstrike
+  then), destroy their Hatchery while it sends hunting Zerglings every 40 s)
   and `fp demo mission.scm` (two minutes, two Zerglings). `./run.sh --game "out/missions/fp outpost raid.scm" --mission`. They open
   in StarEdit too (a starting point for your own); they hold Bottleneck's terrain, so they stay local.
-- **Kit**: **G** is the hero's ability. A Marine or Firebat uses Stim Packs if your player has researched them (10 HP; shots cool
+- **A squad** (raynor-squad): your units standing in a location named "FP Squad" when the mission starts follow you. **C 4**
+  gives them orders at the crosshair: A follow me, B attack here, C move here, D hold. The HUD shows their number and order.
+- **Kit**: **G** is the hero's ability. A Marine or Firebat uses Stim Packs if your player has researched them, or if it is a hero
+  (Raynor) (10 HP; shots cool
   down in half the time and free movement runs half again as fast while it lasts). Directives set the hero's fire rate, range and
   damage, and heal it.
 - **The Ghost** (a hero that is a Ghost, Kerrigan, Stukov or Duran): **G** cloaks and decloaks it with Personnel Cloaking,
@@ -278,7 +283,8 @@ prediction matching the simulation on every frame; over a relay holding everythi
 round trip and both games, paced as the window paces them, keeping up with the clock, and falling behind with a latency too short;
 the latency table and the waiting indicator's timing; every game recorded and played back, the full game, the one a player leaves and
 free movement, plus a single-player FPS game, each frame's state as recorded; built with AddressSanitizer), `fp_trigtest` (mission scenarios
-built over the map load raw and as .scm, mission setup, the hero, per-hero tuning, unsupported triggers, all parity maps Victory, enemy behaviour (an allied player's squad leaving the hero alone, a cloaked hero unseen and unheard), determinism),
+built over the map load raw and as .scm, mission setup, the hero, per-hero tuning, unsupported triggers, all parity maps Victory, enemy behaviour (an allied player's squad leaving the hero alone, a cloaked hero unseen and unheard), Raynor's Raiders played
+through (the squad following, holding, attacking; the waves; Victory; Raynor's death), determinism),
 `fp_aitest` (the skirmish AI: its build by 10 minutes, a wave at your base, your selection untouched, two runs equal, difficulty),
 `fp_dirtest` (the tech table against OpenBW, the economy, a tech path from a bare base, placement, list order, maintain, expansion, the
 selection put back; the command menu's keys and counts; the command icons decoded, malformed files refused), `fp_assettest` (PNG/OGG decode vs independent values, mixer).
@@ -292,7 +298,8 @@ Window tests (they open a window briefly): `fp_play ... --selftest-input` for re
 mode). The FPS self-test also checks the feedback (tracers, puff, kill marker, no marker on misses, the damage mark for a hit from
 behind, the low-HP edges), the minimap's cone, the compass, H and `--fov`. Each writes its
 recording into `replays/`; `--game "out/missions/fp demo mission.scm" --mission --selftest-input` (after `build/missions DATA_DIR MAP`) plays the
-demo mission: hero, message, objectives, timer, UNDETECTED/DETECTED, O, G, a scan, the command menu (an airstrike, a spent call drawn grey, Backspace), the victory trigger, R; on `fp outpost raid.scm` it plays the Ghost: G cloaks, Z scopes (the view zooms), one scoped shot takes 30 of a Marine's 40 HP, Z and G again; `--game MAP --skirmish --selftest-input` plays the command menu
+demo mission: hero, message, objectives, timer, UNDETECTED/DETECTED, O, G, a scan, the command menu (an airstrike, a spent call drawn grey, Backspace), the victory trigger, R; on `fp raynor's raiders.scm` it plays Raynor and his squad: the
+squad's page (4), Move here at the crosshair, Follow me, G stim without research, Victory; on `fp outpost raid.scm` it plays the Ghost: G cloaks, Z scopes (the view zooms), one scoped shot takes 30 of a Marine's 40 HP, Z and G again; `--game MAP --skirmish --selftest-input` plays the command menu
 through every page (the mouse aiming while it is open, Marines x6 for Alpha, keep four Medics, research and upgrades refused or levelled,
 Alpha's attack aimed at the pick, Esc, a Bunker placed, Expand) and checks the AI; `--watch FILE --selftest-input` plays one: the views switch, it plays to its end, every frame as recorded.
 Each self-test also goes into the top-down view: in a replay V, scrolling, the wheel, a click following a unit and the minimap; in

@@ -105,7 +105,7 @@ struct Session {
 	std::unique_ptr<Support> support; // --mission: fp: directives, support calls, the hero's kit (fp_support.h)
 	std::unique_ptr<Behavior> behavior; // --mission: the computer players' soldiers (fp_behavior.h)
 	std::unique_ptr<Director> director; // --director: the production director (fp_director.h)
-	std::unique_ptr<Squads> squads;     // with the director and a hero: the three squads (fp_squads.h)
+	std::unique_ptr<Squads> squads;     // with the director and a hero: the three squads (fp_squads.h); a mission's "FP Squad" (Alpha)
 	bool skirmish = false;              // --skirmish: your hero and base against the other base, single player
 	std::unique_ptr<Ai> ai;             // --skirmish: the other side (fp_ai.h)
 	std::string note;                   // a line for the HUD's first seconds (the director is Terran only)
@@ -144,6 +144,7 @@ struct Session {
 			fps = std::make_unique<Fps>(*game, 7, a.fire_rate, a.range_pct, a.speed_pct, a.direct); fps->start_mission(hero);
 			support = std::make_unique<Support>(*game, *fps, mission.get());
 			behavior = std::make_unique<Behavior>(*game, *fps, *mission, support.get());
+			squads = mission_squad(*game, *fps, *mission); // the units in "FP Squad" follow the hero and take its orders (C, Squad)
 			if (!a.direct) std::cout << "mission: --fps-order-move plays the hero untuned (its weapon is shared with the map's other units)" << std::endl;
 			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
 			r->set_viewer(game->owner()); // the fog of war: other players' units only where yours see them
@@ -554,7 +555,11 @@ int main(int argc, char** argv) {
 			auto page = [](const std::string& l, int icon, std::vector<MenuItem> c) { MenuItem m; m.label = l; m.icon = icon; m.children = std::move(c); return m; };
 			std::vector<MenuItem> support = {leaf(Support::title(Support::kScan), kMSupport, Support::kScan, s.game ? s.game->fn().get_tech_type(TechTypes::Scanner_Sweep)->icon : -1),
 				leaf(Support::title(Support::kDrop), kMSupport, Support::kDrop, (int)UnitTypes::Terran_Dropship), leaf(Support::title(Support::kAirstrike), kMSupport, Support::kAirstrike, (int)UnitTypes::Terran_Wraith)};
-			if (!s.director) { menu.root.children = support; return; }
+			auto order = [&](int q, const char* l, int o, int icon) { return leaf(l, kMSquad, q * 8 + o, icon); };
+			if (!s.director) { menu.root.children = support; // a mission: the support calls, and the hero's squad if it has one
+				if (s.squads) menu.root.children.push_back(page("Squad", (int)UnitTypes::Terran_Marine, {order(Squads::kAlpha, "Follow me", Squads::kFollow, 233), order(Squads::kAlpha, "Attack here", Squads::kAttack, 230),
+					order(Squads::kAlpha, "Move here", Squads::kMove, 228), order(Squads::kAlpha, "Hold", Squads::kHold, 255)}));
+				return; }
 			MenuItem produce = page("Produce", (int)UnitTypes::Terran_Barracks, {});
 			for (const char* n : {"marine", "firebat", "medic", "ghost", "vulture", "siege_tank", "goliath", "wraith", "dropship", "science_vessel", "battlecruiser", "valkyrie"}) {
 				produce.children.push_back(entry(*tech::find(n), kMProduce)); produce.children.back().counted = true; }
@@ -563,10 +568,9 @@ int main(int argc, char** argv) {
 			for (const auto& it : T) if (it.kind == tech::Kind::research) research.children.push_back(entry(it, kMResearch)); else if (it.kind == tech::Kind::upgrade) upgrades.children.push_back(entry(it, kMResearch));
 			MenuItem squads = page("Squads", (int)UnitTypes::Terran_Marine, {});
 			for (int q = 0; q < Squads::kSquads; ++q) {
-				auto order = [&](const char* l, int o, int icon) { return leaf(l, kMSquad, q * 8 + o, icon); };
 				MenuItem b = page(Squads::name(q), q == Squads::kEscort ? (int)UnitTypes::Hero_Jim_Raynor_Marine : (int)UnitTypes::Terran_Marine, {}), join = leaf(std::string("New units join ") + Squads::name(q), kMJoin, q, (int)UnitTypes::Terran_Barracks);
-				if (q == Squads::kEscort) b.children = {order("Follow me", Squads::kFollow, 233), join};
-				else b.children = {order("Attack here", Squads::kAttack, 230), order("Move here", Squads::kMove, 228), order("Hold", Squads::kHold, 255), order("Follow me", Squads::kFollow, 233), order("Defend the base", Squads::kDefend, (int)UnitTypes::Terran_Bunker), join};
+				if (q == Squads::kEscort) b.children = {order(q, "Follow me", Squads::kFollow, 233), join};
+				else b.children = {order(q, "Attack here", Squads::kAttack, 230), order(q, "Move here", Squads::kMove, 228), order(q, "Hold", Squads::kHold, 255), order(q, "Follow me", Squads::kFollow, 233), order(q, "Defend the base", Squads::kDefend, (int)UnitTypes::Terran_Bunker), join};
 				squads.children.push_back(b); }
 			MenuItem build = page("Build", 234, {leaf("Bunker", kMBuild, (int)UnitTypes::Terran_Bunker, (int)UnitTypes::Terran_Bunker), leaf("Missile Turret", kMBuild, (int)UnitTypes::Terran_Missile_Turret, (int)UnitTypes::Terran_Missile_Turret)});
 			menu.root.children = {produce, research, upgrades, squads, build, leaf("Expand", kMExpand, 0, (int)UnitTypes::Terran_Command_Center)};
@@ -970,6 +974,29 @@ int main(int argc, char** argv) {
 			K(2.3, "G", [&] { push_char('g'); });
 			K(2.6, "check decloak", [&] { st.check("G again decloaks", !F_().cloaked()); });
 			K(2.7, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
+		}
+		else if (mission_test && s.squads) { // a squad mission (Raynor's Raiders): Raynor, his squad and its orders through the menu, Stim Packs, the end
+			auto K = [&](double t, const char* w, std::function<void()> f) { st.plan.push_back({t, w, f}); };
+			static double move_x = 0, move_y = 0;
+			K(0.6, "check raynor", [&] { unit_t* h = F_().player(); Mission& M = *s.mission; int marines = 0, medics = 0;
+				for (unit_t* u : s.squads->members(Squads::kAlpha)) { marines += u->unit_type->id == UnitTypes::Terran_Marine; medics += u->unit_type->id == UnitTypes::Terran_Medic; }
+				st.check(bwgame::format("the hero is Jim Raynor (%d HP; a Marine has 40), the camera on him", h ? (int)h->hp.integer_part() : 0).c_str(), h && v.follow == h && h->unit_type->id == UnitTypes::Hero_Jim_Raynor_Marine && h->hp.integer_part() > 40);
+				st.check(bwgame::format("his squad: %d Marines and %d Medic, following him", marines, medics).c_str(), marines == 5 && medics == 1 && s.squads->order_of(Squads::kAlpha) == Squads::kFollow);
+				st.check("the briefing is on the HUD", !M.messages().empty() && M.messages()[0].text.find("Alright, Raiders") != std::string::npos);
+				if (h) G().fn().u_set_status_flag(h, unit_t::status_flag_invincible, true); });
+			K(0.7, "C", [&] { push_char('c'); });
+			K(0.8, "4", [&] { st.check("C: the menu's fourth entry is the squad", menu.open && menu.page().children.size() == 4 && menu.page().children[3].label == "Squad"); push_char('4'); });
+			K(0.9, "look down", [&] { st.check("4 opens the Squad page: follow, attack, move, hold, lettered", menu.open && menu.depth() == 2 && menu.page().children.size() == 4 && menu.key(0) == 'A'); shot_window("_squad"); v.cam.pitch = -a.rh * 0.8; });
+			K(1.0, "c", [&] { move_x = pick.gx; move_y = pick.gy; st.check(bwgame::format("the crosshair is on the floor (%.0f,%.0f)", pick.gx, pick.gy).c_str(), pick.ground); push_char('c'); });
+			K(1.2, "check move", [&] { xy t = s.squads->target_of(Squads::kAlpha);
+				st.check(bwgame::format("C: Move here: the squad's order, aimed where the crosshair was (%d,%d; %.0f,%.0f)", t.x, t.y, move_x, move_y).c_str(), !menu.open && s.squads->order_of(Squads::kAlpha) == Squads::kMove && std::hypot(t.x - move_x, t.y - move_y) < 32); });
+			K(1.3, "C 4 a", [&] { push_char('c'); push_char('4'); push_char('a'); });
+			K(1.5, "check follow", [&] { st.check("C 4 A: Follow me again", !menu.open && s.squads->order_of(Squads::kAlpha) == Squads::kFollow); });
+			K(1.6, "G", [&] { push_char('g'); });
+			K(1.75, "check stim", [&] { st.check("G: Stim Packs (Raynor needs no research)", F_().stimmed()); });
+			K(1.8, "the Hatchery falls", [&] { for (unit_t& u : G().st().player_units[7]) if (u.unit_type->id == UnitTypes::Zerg_Hatchery) G().fn().kill_unit(&u); });
+			K(3.4, "check victory", [&] { st.check("its death fires the victory trigger: MISSION COMPLETE", s.mission->end() == Mission::End::victory && s.done()); });
+			K(3.5, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
 		else if (mission_test) { // mission plan (the demo mission of tools/parity_maps): hero, message, objectives, timer, the end, restart
 			auto K = [&](double t, const char* w, std::function<void()> f) { st.plan.push_back({t, w, f}); };
@@ -1392,7 +1419,10 @@ int main(int argc, char** argv) {
 						SDL_SetRenderDrawColor(ren, 20, 20, 20, 255); SDL_Rect ebg{ex - 2, by - 2, bw / 2 + 4, bh + 4}; SDL_RenderFillRect(ren, &ebg);
 						SDL_SetRenderDrawColor(ren, 150, 90, 230, 255); SDL_Rect efg{ex, by, (int)(bw / 2 * ef), bh}; SDL_RenderFillRect(ren, &efg);
 						hud.text(ex, by - lh, bwgame::format("Energy %d / %d%s%s", F.energy(), F.max_energy(), F.cloaked() ? "   CLOAKED" : "", F.scope_wanted() ? "   SCOPE" : ""), F.cloaked() ? cyan : white); }
-					if (s.behavior && F.alive()) { bool d = s.behavior->detected(); hud.text(bx, by - lh * 2, d ? "DETECTED" : "UNDETECTED", d ? SDL_Color{255, 80, 70, 255} : grey); }
+					if (s.mission && s.squads && F.alive()) { // the hero's squad: how many are left, and its order
+					int sx = bx + bw + 14 + (F.max_energy() > 0 ? bw / 2 + 24 : 0); int n = s.squads->size(Squads::kAlpha);
+					hud.text(sx, by - 2, bwgame::format("Squad %d   %s", n, n ? Squads::order_name(s.squads->order_of(Squads::kAlpha)) : "all down"), n ? cyan : grey, true); }
+				if (s.behavior && F.alive()) { bool d = s.behavior->detected(); hud.text(bx, by - lh * 2, d ? "DETECTED" : "UNDETECTED", d ? SDL_Color{255, 80, 70, 255} : grey); }
 					if (!F.alive() && !s.mission) { hud.text(dst.x + dst.w / 2 - 110, dst.y + dst.h / 2 - lh, "YOU DIED", SDL_Color{255, 90, 90, 255}); hud.text(dst.x + dst.w / 2 - 130, dst.y + dst.h / 2 + 4, s.net() ? std::string(bwgame::format("Back in %d s", (F.respawn_in() + 23) / 24)) : std::string("Press R to restart"), white, true); }
 				} else if (s.inspecting) {
 					unit_t* iu = s.inspected(); std::string line = "Inspect: unit gone (R puts it back)";
@@ -1455,6 +1485,7 @@ int main(int argc, char** argv) {
 					for (int i = 0; i < n; ++i) { const MenuItem& it = es[(size_t)i]; Row r{std::string(1, menu.key(i)), it.label, "", it.icon, Icons::kReady, true};
 						if (it.page()) r.detail = ">";
 						if (it.page() && s.squads && menu.depth() == 2 && menu.page().label == "Squads") r.detail = bwgame::format("%d units, %s  >", s.squads->size(i), Squads::order_name(s.squads->order_of(i)));
+						if (it.page() && s.squads && s.mission && it.label == "Squad") r.detail = bwgame::format("%d units, %s  >", s.squads->size(Squads::kAlpha), Squads::order_name(s.squads->order_of(Squads::kAlpha)));
 						if (it.action == kMSupport && s.support) { int left = s.support->seconds_left(me, it.arg), c = s.support->charges(me, it.arg); r.ready = c > 0 && left == 0; r.detail = bwgame::format("x%d%s", c, left > 0 && c > 0 ? bwgame::format("  ready in %d s", left).c_str() : ""); }
 						else if ((it.action == kMProduce || it.action == kMBuild || it.action == kMExpand) && s.game) { const unit_type_t* ut = s.game->fn().get_unit_type(it.action == kMProduce ? (UnitTypes)T[(size_t)it.arg].id : it.action == kMBuild ? (UnitTypes)it.arg : UnitTypes::Terran_Command_Center); r.detail = cost(ut->mineral_cost, ut->gas_cost); }
 						else if (it.action == kMResearch && s.game) { const tech::Item& item = T[(size_t)it.arg]; int lvl = next_level(item); r.ready = lvl > 0;
@@ -1502,6 +1533,7 @@ int main(int argc, char** argv) {
 					else if (topdown) L = {"LMB follow a unit   WASD / arrows / edge scroll   wheel zoom   MMB drag   minimap click", s.watch ? "1 / 2 a player's eyes   0 all of it   P pause   = / - speed" : "TAB next unit   F free   P pause   = / - speed   R restart", "V first person"};
 					else if (s.fps && !commander) L = {s.fps->direct() ? "WASD walk (free movement: walk and shoot at once)" : "WASD move (StarCraft move orders; the hero stands still to shoot)", "Mouse aim   LMB (hold) fire   RMB walk to the crosshair", s.net() ? "F command your base from above (your hero fights on its own)" : "V / F command from above (the hero fights on its own)   F back into it", s.net() ? "Q leave the game (the other player wins)" : "R restart   P pause   = / - speed"};
 					if (s.mission && !topdown && !commander) { L.push_back("1 / 2 / 3 scan / supply drop / airstrike at the crosshair   C the command menu");
+						if (s.squads) L.push_back("C 4 your squad: A follow me, B attack here, C move here, D hold (at the crosshair)");
 						L.push_back(s.fps && s.fps->ghost() ? "G cloak / decloak (Personnel Cloaking: energy; detectors still see you)   Z sniper scope (x3 damage, half the rate, a slow walk)" : "G Stim Packs"); L.push_back("O the mission's objectives"); }
 					if (s.director && s.fps && !topdown && !commander) L.push_back("C the command menu: 1-9 a page, A-Z an entry, a number how many (Shift keeps that many), Backspace / RMB back, Esc close");
 					else if (s.inspecting) L = {"Mouse / A / D turn around the unit   W / S / wheel distance", "Space stop the circling   Up / Down eye height   R reset"};
