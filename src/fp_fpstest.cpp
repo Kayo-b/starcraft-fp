@@ -203,6 +203,28 @@ int main(int argc, char** argv) {
 			f.drive(-std::sin(PI / 128), -std::cos(PI / 128)); for (int i = 0; i < 8; ++i) { g3.step(); f.tick(); }
 			check(at.y - h->sprite->position.y > 30 && f.speed() > 150, bwgame::format("direct mode: walking in direction 255 (just west of north) moves the hero (%d px north, %.0f px/s)", at.y - h->sprite->position.y, f.speed()).c_str()); }
 		  else check(false, "direct mode: found clear ground north of a spot near the start for the direction-255 walk"); }
+		// The hero's sight follows it (fog-of-war): walking east right after OpenBW's vision refresh (every 100 frames), a tile
+		// just out of its sight is visible in the frame the hero enters the tile three tiles on, not at the next refresh.
+		{ Game g; g.open(argv[1], argv[2], race_t::terran, race_t::zerg, 1, true); Fps f(g, 7, 200, 200, 90, true); f.start(); unit_t* h = f.player();
+		  auto& fn = g.fn(); const int tw = (int)g.st().game->map_tile_width, th = (int)g.st().game->map_tile_height, sight = h ? (int)fn.unit_sight_range(h) / 32 : 0, bit = 1 << g.owner();
+		  auto seen = [&](int tx, int ty) { return (~g.st().tiles[(size_t)ty * tw + tx].visible & bit) != 0; };
+		  // a spot whose next 4 tiles east are clear to walk, and whose row out to the tile watched is all one ground height
+		  xy at{-1, -1}; xy s = h ? h->sprite->position : xy{0, 0};
+		  for (int r = 0; r <= 1280 && at.x < 0 && h; r += 32) for (int dy = -r; dy <= r && at.x < 0; dy += 32) for (int dx = -r; dx <= r; dx += 32) {
+			if (std::max(std::abs(dx), std::abs(dy)) != r) continue; int tx = (s.x + dx) / 32, ty = (s.y + dy) / 32; if (tx < 1 || ty < 1 || tx + sight + 3 >= tw || ty + 1 >= th) continue;
+			xy p{tx * 32 + 16, ty * 32 + 16}; bool ok = true; int hgt = fn.get_ground_height_at(p);
+			for (int x = -16; x <= 4 * 32 && ok; x += 4) for (int y = -12; y <= 12 && ok; y += 4) ok = fn.is_walkable(xy{p.x + x, p.y + y});
+			for (int k = 0; k <= sight + 2 && ok; ++k) ok = fn.get_ground_height_at(xy{p.x + k * 32, p.y}) == hgt;
+			if (ok) for (unit_t* n : fn.find_units(rect{xy{p.x - 16, p.y - 16}, xy{p.x + 4 * 32, p.y + 16}})) if (n != h) { ok = false; break; }
+			if (ok) { at = p; break; } }
+		  if (at.x < 0) check(false, "fog: a flat, clear walk east for the sight check");
+		  else {
+			f.place(at.x, at.y); g.step(); f.tick();
+			for (int i = 0; i < 120 && g.st().update_tiles_countdown != 0; ++i) { g.step(); f.tick(); } // just after a refresh
+			int tx0 = at.x / 32, ty = at.y / 32, watch = tx0 + sight + 2; bool before = seen(watch, ty); int frames = 0, entered = -1; bool then = false;
+			for (; frames < 90; ++frames) { f.drive(1, 0); g.step(); f.tick(); if (h->sprite->position.x / 32 >= tx0 + 3) { entered = frames; then = seen(watch, ty); break; } }
+			check(!before && entered >= 0 && then && g.st().update_tiles_countdown > 0,
+			      bwgame::format("fog: the hero's sight follows it (a tile %d tiles east, out of its sight of %d: seen %s; after walking 3 tiles in %d frames, with no vision refresh: seen %s)", sight + 2, sight, before ? "yes" : "no", entered, then ? "yes" : "no").c_str()); } }
 		// Free movement against units (fp-feel): --speed scales the top speed; buildings and other players' ground units block
 		// the hero (it slides along them), its own units do not, and a hero overlapping a unit can walk out of it.
 		{ auto fresh = [&](int speed, Game& g, std::unique_ptr<Fps>& f) { g.open(argv[1], argv[2], race_t::terran, race_t::zerg, 1, true); f = std::make_unique<Fps>(g, 7, 200, 200, speed, true); f->start(); };

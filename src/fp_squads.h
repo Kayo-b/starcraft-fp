@@ -27,6 +27,7 @@ public:
 	void order(int squad, Order o, xy at) { if (squad < 0 || squad >= kSquads) return; if (squad == kEscort) o = kFollow; orders_[squad] = {o, at, true}; }
 	int squad_of(unit_t* u) const { auto it = member_.find(uid(u)); return it == member_.end() ? -1 : it->second; }
 	Order order_of(int squad) const { return orders_[squad].kind; }
+	xy target_of(int squad) const { return orders_[squad].at; } // where an attack or move order aims
 	std::vector<unit_t*> members(int squad) { std::vector<unit_t*> r; for (auto& [id, s] : member_) if (s == squad) if (unit_t* u = by_id(id)) if (!g_.fn().unit_dying(u)) r.push_back(u); return r; }
 	int size(int squad) { return (int)members(squad).size(); }
 

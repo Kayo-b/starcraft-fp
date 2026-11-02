@@ -14,7 +14,7 @@ Status: **prototype v0.4**. First-person view over OpenBW state with Remastered 
     ./run.sh --fps                    # FPS wave mode on GAME_MAP, free movement: walk and shoot at the same time
     ./run.sh --fps --fps-order-move   # FPS wave mode with StarCraft move orders instead (the hero stands still to shoot)
     ./run.sh --game MAP --mission     # a Use Map Settings map played in first person: its triggers, you as one hero
-    ./run.sh --game MAP --skirmish    # your hero and base against the AI: the production director, three squads, the command wheel
+    ./run.sh --game MAP --skirmish    # your hero and base against the AI: the production director, three squads, the command menu
     ./run.sh --game MAP               # live RTS-style sandbox: possess a unit, give orders
     ./run.sh --host / --join HOST     # 1v1 over the network: a hero and a base each (see Multiplayer below)
     ./run.sh --inspect                # one Marine standing on GAME_MAP, the camera circling it (--inspect-unit ID: another unit)
@@ -78,8 +78,8 @@ shots, not to the map's other units of its type. The fog of war is on.
   at the crosshair's floor point, **2** a supply drop (a Dropship flies in and heals your ground units within 128 px), **3** an
   airstrike (three Wraiths fly in, fight the enemies within 320 px of the point for 10 s, and leave). The support units are yours,
   invincible, and leave without counting as deaths; kills by them are yours. Every call is a command (recordings, a later co-op).
-  **Hold C** for the command wheel: the mouse points at scan (up), drop (down right) or airstrike (down left); release C or LMB to
-  call it where you aimed when you opened it, RMB to cancel. The panel at the bottom right lists the charges and cooldowns.
+  **C** opens the command menu (see below) with the same calls as 1 / 2 / 3, each with its charges and cooldown; the call goes where
+  the crosshair is when you pick it. The panel at the bottom right lists the charges and cooldowns.
 - **Enemies** (computer players' armed ground units; there is no AI): each keeps a post and stays calm there until it notices you:
   you are within its sight range and not on higher ground, your shots are within 384 px, or you hit it. Then it alerts its player's
   units within 320 px (and they theirs), and they attack-move to where you were last seen. After 10 s without contact they walk back to
@@ -108,20 +108,32 @@ staffs Refineries, keeps supply ahead, and expands on order (the HUD prompts it 
 through your own commands, so it works in a multiplayer game too, and puts your selection back after acting. The panel at the top right
 lists the entries and what each is doing. In the sandbox: `./run.sh --game "(2)Bottleneck" --produce siege_tank:2,siege_mode`.
 
-### Skirmish, squads and the command wheel (`--game MAP --skirmish`)
+### Skirmish, squads and the command menu (`--game MAP --skirmish`)
 Your hero next to a melee base (Command Center, four SCVs), with the production director running for you, as in a multiplayer game,
 against the AI (`src/fp_ai.h`, Terran): its own director and squads, a build that grows in steps (Marines; at 3 minutes an Academy, Stim
 Packs, Medics and Firebats; at 7 Siege Tanks and Siege Mode; at 9 upgrades), attack waves on your base once its Alpha squad is big enough,
 and its hero going with them. `--ai easy|normal|hard`: the first wave no earlier than 8 / 6 / 4 minutes, then every 4 / 3 / 2, of 6 / 8 / 12
-units. You play the hero; **hold C** for the command wheel, aim with the crosshair before opening it:
+units. You play the hero and command through the **command menu** (below):
 - **Squads**: Escort (follows you), Alpha and Bravo (attack here, move here, hold, follow me, defend the base; Bravo starts defending the
   base), and "new units join ..." for each. Units made for the list join the squad that was chosen; other combat units join Bravo. Orders
   go out as your own commands, to every member in selections of up to 12.
-- **Produce**: a unit (the mouse wheel sets how many, 1-20; Shift makes it "maintain"), or "remove last". **Research**: researches and the
-  next upgrade level. **Build**: Bunker or Missile Turret: its footprint follows the crosshair (green: it can go there), LMB places it (the
-  director builds what it needs first, then an SCV builds it there), RMB cancels. **Expand**: the director takes the nearest free base.
-- In the rings: move the mouse toward an entry, LMB or release C to open a branch or do it, RMB goes back a ring. Missions keep their
-  one-ring support wheel (scan up, drop lower right, airstrike lower left).
+- **Produce**: every Terran unit, then how many (1-9, 0 for 10; Shift with the number keeps that many: "maintain"), or "remove the last
+  entry". **Research** and **Upgrades**: every research, and the next level of every upgrade (one researched or listed, or an upgrade's
+  last level, is grey and refused). **Build**: Bunker or Missile Turret: its footprint follows the crosshair (green: it can go there), LMB
+  places it (the director builds what it needs first, then an SCV builds it there), RMB cancels. **Expand**: the director takes the
+  nearest free base.
+
+### The command menu (C)
+**C** opens it beside the minimap; the mouse keeps aiming and LMB keeps firing while it is open, and a walk key you already hold keeps
+walking. The first page is numbered: 1 Produce, 2 Research, 3 Upgrades, 4 Squads, 5 Build, 6 Expand (and 7 Support when the game has
+support calls); in a mission it is the support calls themselves (1 scan, 2 drop, 3 airstrike). The pages below are lettered (A Marine,
+B Firebat, ...). Each entry shows its key, the game's own command icon (yellow: can be done; grey: not now), its name and its cost or
+charges. An order aimed at a spot (attack here, move here, a support call) goes where the crosshair is when you press its key; aimed off
+the floor it is refused and the menu stays open. Backspace or RMB goes back a page (or out of "how many"), Esc closes it, and so does C on
+the first page. Examples: C 1 A 6 = six Marines; C 1 C Shift+4 = keep four Medics; C 4 B A = Alpha attacks at the crosshair; C 5 A =
+place a Bunker. The icons need two more files from your install in the data directory (230 KB, local only):
+`node tools/casc_get.cjs "<StarCraft install>" "$DATA_DIR" '^(unit\\cmdicons\\cmdicons\.grp|game\\ticon\.pcx)$'`; without them the
+menu is text only.
 
 ### Multiplayer 1v1 (`--game MAP --host [PORT]` / `--game MAP --join HOST[:PORT]`)
 Two players over TCP, each on their own computer (or two windows on one). StarCraft melee start: each player gets a town hall,
@@ -134,7 +146,7 @@ picks the latency from it (localhost and LAN: 2 frames, 83 ms; a 100 ms round tr
     ./run.sh --join 192.168.1.20      # on the other computer: the same map file, --fire-rate/--range/--speed/--fps-move-shoot
 
 - **Commanding** (on by default; `--no-director` turns it off): each player has the production director, the three squads and the
-  command wheel (hold C), as in a skirmish. The director is Terran only: Terran is the default race, and a player of another race plays
+  command menu (C), as in a skirmish. The director is Terran only: Terran is the default race, and a player of another race plays
   without it (their base is theirs to command from above, F).
 - **Hero view** (the start): the FPS controls (WASD order-driven movement, hold LMB to fire, RMB move/attack at the crosshair).
   A dead hero comes back at its start location after 10 s. The top line counts hero kills : deaths.
@@ -245,7 +257,7 @@ shimmer). 1280x800 by default (twice `--res`: the HD art has 4 texels per map pi
 ## Tests
 `make test DATA_DIR=... MAP=".../(2)Bottleneck.scm" MOD_DIR=.../W40K_Boltgun_Doom_a0.9.1` runs the headless suites: `fp_terraintest` (the terrain
 model against OpenBW's walkability and ground heights; `TERRAIN_MAPS=...` adds maps), `fp_gametest` (RTS orders, determinism),
-`fp_fpstest` (arena, waves, enemy AI, fire/trigger/range, death, units drawn between frames), `fp_fogtest` (the fog of war drawn
+`fp_fpstest` (arena, waves, enemy AI, fire/trigger/range, death, units drawn between frames, the hero's sight following it into the fog), `fp_fogtest` (the fog of war drawn
 for one player: terrain brightness and its fade, a building remembered and forgotten, cloaked and burrowed units, detection,
 the cost per frame; a third argument writes its frames as PPMs), `fp_topdowntest` (the top-down view on a Zerg start: the ground is the map's HD tile art texel for texel, creep is drawn with the
 tileset's creep tiles and its edges, every pixel written, StarCraft's drawing order (south over north, air over ground) and picking by
@@ -261,7 +273,7 @@ free movement, plus a single-player FPS game, each frame's state as recorded; bu
 built over the map load raw and as .scm, mission setup, the hero, per-hero tuning, unsupported triggers, all parity maps Victory, determinism),
 `fp_aitest` (the skirmish AI: its build by 10 minutes, a wave at your base, your selection untouched, two runs equal, difficulty),
 `fp_dirtest` (the tech table against OpenBW, the economy, a tech path from a bare base, placement, list order, maintain, expansion, the
-selection put back), `fp_assettest` (PNG/OGG decode vs independent values, mixer).
+selection put back; the command menu's keys and counts; the command icons decoded, malformed files refused), `fp_assettest` (PNG/OGG decode vs independent values, mixer).
 Window tests (they open a window briefly): `fp_play ... --selftest-input` for replay, `--game MAP` and `--game MAP --fps --weapons MOD_DIR`
 (use `SDL_AUDIODRIVER=dummy` to stay silent); `--autotest` checks collision against OpenBW `is_walkable`. Multiplayer: start
 `--game MAP --host PORT --selftest-input` and `--game MAP --join 127.0.0.1:PORT --selftest-input` together; both must pass
@@ -269,7 +281,9 @@ Window tests (they open a window briefly): `fp_play ... --selftest-input` for re
 mode). The FPS self-test also checks the feedback (tracers, puff, kill marker, no marker on misses, the damage mark for a hit from
 behind, the low-HP edges), the minimap's cone, the compass, H and `--fov`. Each writes its
 recording into `replays/`; `--game "out/missions/fp demo mission.scm" --mission --selftest-input` (after `build/missions DATA_DIR MAP`) plays the
-demo mission: hero, message, objectives, timer, UNDETECTED/DETECTED, O, G, a scan, the wheel, the victory trigger, R; `--watch FILE --selftest-input` plays one: the views switch, it plays to its end, every frame as recorded.
+demo mission: hero, message, objectives, timer, UNDETECTED/DETECTED, O, G, a scan, the command menu (an airstrike, a spent call drawn grey, Backspace), the victory trigger, R; `--game MAP --skirmish --selftest-input` plays the command menu
+through every page (the mouse aiming while it is open, Marines x6 for Alpha, keep four Medics, research and upgrades refused or levelled,
+Alpha's attack aimed at the pick, Esc, a Bunker placed, Expand) and checks the AI; `--watch FILE --selftest-input` plays one: the views switch, it plays to its end, every frame as recorded.
 Each self-test also goes into the top-down view: in a replay V, scrolling, the wheel, a click following a unit and the minimap; in
 the sandbox a click selecting the Command Center, a box selecting SCVs and RMB sending them; with a hero V (or F in multiplayer) to
 command from above (multiplayer: the other base in the fog shows nothing there either) and back; a recording seen from above.

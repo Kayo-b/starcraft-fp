@@ -24,7 +24,9 @@ milestones done before; each change still updates its status line here.
    accepted as an alias.
 6. The game modes and how they are controlled are decided in the `baseline-specs` change's design (decisions G1-G11
    for multiplayer, S1-S6 for single player, P1-P2 for policy and order; 2026-11-01). This replaces the earlier plan of
-   a separate `--commander` mode.
+   a separate `--commander` mode. After the user's first play check (2026-11-02, `first-play-check`), G1's radial
+   command wheel was replaced with a keyed command menu: a numbered first page, lettered pages below, a count by number,
+   and the game's own command icons.
 7. One branch per milestone off `main`. Each milestone ends runnable, tests green, golden views reviewed, README and this
    file updated, committed and merged to `main`. Nothing is pushed unless asked.
 8. Every feature pushed to the remote also gets a blog post on kayo-b.github.io (the "StarCraft FP #N" series), if it
@@ -123,7 +125,7 @@ Status: `todo`, `doing`, `done`.
 
 ### Roadmap (2026-11-01; replaces the Phase 3 "commander mode" sketch)
 StarCraft in first person, two modes on one engine. Multiplayer: you play the hero and command from a first-person
-wheel; a production director builds the tech path the requested units need; three fixed squads. Single player:
+menu (a wheel until the first play check); a production director builds the tech path the requested units need; three fixed squads. Single player:
 spec-ops missions written with StarCraft's own triggers in StarEdit, extended by `fp:` comment directives; the original
 campaigns later. Decisions: `openspec/changes/archive/2026-11-01-baseline-specs/design.md`. Each row is an OpenSpec
 change.
@@ -138,6 +140,7 @@ change.
 | 5 | `production-director` | production goals, tech graph, automatic economy, expand order | `done` |
 | 6 | `squads-and-wheel` | three squads, the full wheel, bunker and turret placement (`--skirmish`) | `done` |
 | 7 | `mode-multiplayer-fp` | TvT rules, AI opponent through the director: multiplayer playable | `done` |
+| 7.1 | `first-play-check` | the user's first play check: the fog clears as the hero walks; a keyed command menu with the original icons replaces the wheel | `done` |
 | 8 | `trigger-engine-full` | Use Map Settings compatibility | `todo` |
 | 9 | `campaign-ai`, `campaign-mode` | `aiscript.bin` interpreter; the original campaigns in first person | `todo` |
 
