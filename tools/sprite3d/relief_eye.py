@@ -4,7 +4,9 @@ as views of one turning model (a Dragoon's body faces the camera in every direct
 Seen in the same direction from ELEV instead of TILT degrees above, the camera only turns about the screen's
 horizontal axis, so every pixel column stays a column: a pixel at row y with depth w (w = k D, D the ao_depth level)
 goes to row y cos(T - E) + w sin(T - E). Each column is warped on its own, neighbouring pixels whose depths are within
-JOIN px of each other are joined (so surfaces that stretch do not open gaps), nearest wins. With TIDY, a frame that was
+JOIN px of each other are joined (so surfaces that stretch do not open gaps), nearest wins. Only the pixels the game
+draws (alpha >= 128) are warped, and the team mask loses its rim (rim_team()). With SMOOTH, slivers are dropped from
+the outline (smooth()); with BRIDGES, pieces the warp cut off are joined back (bridge()); with TIDY, a frame that was
 one piece comes out in one piece (tidy()). The depth origin is the
 unit's median depth, so the frame turns about the unit's middle; the game stands frames on their lowest pixels anyway.
 
@@ -18,12 +20,18 @@ JOIN = 10.0  # 4 left the Overlord's tentacles in pieces, 20 drips streaks
 STRETCH = 2  # a source pixel pair drawn over more rows than this is a stretched surface (unsure, for repaint.py)
 TIDY = False  # frames in one piece in the original stay in one piece, without drips or notches (tidy(); the Lurker)
 HOLE = 1500   # tidy() fills holes up to this many px (the hollow under the Lurker's shell; clean() stops at 400)
+SMOOTH = False  # slivers thinner than 3 px dropped from the outline (smooth(); the Dragoon)
+BRIDGES = False  # pieces the warp cut off joined back (bridge(); the Dragoon's rear feet)
+BRIDGE = 48   # bridge() fills gaps up to this many rows (the Dragoon's rear legs open 10-30)
+BRIDGE_SPAN = 7     # ... and across between bridged columns up to this many px
+BRIDGE_SHADE = 0.45  # ... in the farther side's colour times this (0.6 left a silver highlight a pale pole)
 
 
 def warp(rgba, tc, D, mask, tilt=31.0, elev=5.0, k=-1.31):
     """rgba (h,w,4), tc (h,w), D (h,w) depth levels, mask -> eye-level rgba, tc on the same canvas (rows may move
-    outside: the caller sizes the canvas). Returns (rgba, tc, row_shift, stretched) where row_shift is how far the box
-    grew up and stretched marks the pixels drawn from a pair spread over more than STRETCH rows."""
+    outside: the caller sizes the canvas). Returns (rgba, tc, row_shift, stretched, gaps) where row_shift is how far the
+    box grew up, stretched marks the pixels drawn from a pair spread over more than STRETCH rows, and gaps lists the
+    neighbouring pixel pairs that were not joined and drew apart, for bridge()."""
     h, w = mask.shape
     dl = np.radians(tilt - elev)
     c, s = np.cos(dl), np.sin(dl)
@@ -39,6 +47,7 @@ def warp(rgba, tc, D, mask, tilt=31.0, elev=5.0, k=-1.31):
     H = max(h // 2, hi + 2) - top
     out = np.zeros((H, w, 4)); tco = np.zeros((H, w)); zb = np.full((H, w), np.inf); st = np.zeros((H, w), bool)
     pre = rgba.astype(np.float64)
+    gaps = []  # (column, row of the upper pixel, row of the lower one, the farther one's source row): steps drawn apart
     for x in range(w):
         rows = np.flatnonzero(mask[:, x])
         if len(rows) == 0:
@@ -50,6 +59,8 @@ def warp(rgba, tc, D, mask, tilt=31.0, elev=5.0, k=-1.31):
                 yb, zb_ = vt[b, x] - top, wt[b, x]
             else:
                 yb, zb_ = ya + 1.0, za  # a lone pixel covers one row
+                if b < h and mask[b, x] and vt[b, x] - top > ya + 1.0:
+                    gaps.append((x, ya, vt[b, x] - top, a if W[a, x] > W[b, x] else b))
             r0, r1 = int(np.floor(min(ya, yb))), int(np.ceil(max(ya, yb)))
             wide = r1 - r0 > STRETCH
             for r in range(max(r0, 0), min(r1, H)):
@@ -60,8 +71,47 @@ def warp(rgba, tc, D, mask, tilt=31.0, elev=5.0, k=-1.31):
                     st[r, x] = wide
                     src = pre[a, x] * (1 - t) + pre[min(b, h - 1), x] * t if b < h and mask[b, x] else pre[a, x]
                     out[r, x] = src
-                    tco[r, x] = tc[a, x] * (1 - t) + (tc[min(b, h - 1), x] * t if b < h else 0)
-    return np.clip(out, 0, 255).astype(np.uint8), np.clip(tco, 0, 255).astype(np.uint8), -h // 2 - top, st
+                    tco[r, x] = tc[a, x] * (1 - t) + tc[b, x] * t if b < h and mask[b, x] else tc[a, x]
+    return np.clip(out, 0, 255).astype(np.uint8), np.clip(tco, 0, 255).astype(np.uint8), -h // 2 - top, st, gaps
+
+
+def bridge(rgba, tc, unsure, gaps, src):
+    """Close the gaps that cut a part off (after clean(), so specks neither count as pieces nor link them): where two
+    pixels next to each other in a column of the original drew apart (a step in depth, not joined), the rows left empty
+    between them are filled when one side is the frame's main piece and the other a piece apart from it (the Dragoon's
+    rear feet: the body hid their legs from the original camera, so they would float). The fill is the hidden surface
+    behind the step: the farther pixel's colour, darkened by BRIDGE_SHADE (it lies in the shade of what hid it), without
+    player colour, at most BRIDGE rows; columns that only some steps reach are filled across (BRIDGE_SPAN px), so it is
+    one piece and not a comb. It joins the unsure mask. Repeated while it joins something, so a piece reached only
+    through another one is joined too."""
+    rgba, tc, unsure = rgba.copy(), tc.copy(), unsure.copy()
+    H = rgba.shape[0]
+    for _ in range(4):
+        lab, n = ndimage.label(rgba[..., 3] > 0, np.ones((3, 3)))
+        if n < 2:
+            break
+        main = 1 + int(np.argmax(ndimage.sum_labels(np.ones_like(lab), lab, range(1, n + 1))))
+        add = np.zeros(rgba.shape[:2], bool); col = np.zeros(rgba.shape)
+        for x, ya, yb, far in gaps:
+            r0, r1 = int(np.floor(ya)) + 1, int(np.floor(yb))  # the rows between the two pixels' own rows
+            if r1 <= r0 or r1 - r0 > BRIDGE or r0 < 1 or r1 >= H:
+                continue
+            up, down = lab[r0 - 1, x], lab[r1, x]
+            if not up or not down or up == down or main not in (up, down):
+                continue
+            empty = rgba[r0:r1, x, 3] == 0
+            add[r0:r1, x] |= empty
+            col[r0:r1, x][empty] = src[far, x]
+        if not add.any():
+            break
+        # across: the empty pixels between bridged ones in a row, BRIDGE_SPAN px apart at most, take the nearest's colour
+        span = ndimage.binary_closing(np.pad(add, ((0, 0), (BRIDGE_SPAN, BRIDGE_SPAN))), np.ones((1, BRIDGE_SPAN)))
+        fill = span[:, BRIDGE_SPAN:-BRIDGE_SPAN] & (rgba[..., 3] == 0)
+        _, (iy, ix) = ndimage.distance_transform_edt(~add, return_indices=True)
+        c = col[iy, ix]
+        rgba[fill, :3] = np.clip(c[fill, :3] * BRIDGE_SHADE, 0, 255); rgba[fill, 3] = 255
+        tc[fill] = 0; unsure |= fill
+    return rgba, tc, unsure
 
 
 def frame_eye(anim, i, tilt=31.0, elev=5.0, k=-1.31, unsure=False):
@@ -70,21 +120,45 @@ def frame_eye(anim, i, tilt=31.0, elev=5.0, k=-1.31, unsure=False):
     rgba = anim.frame(i, 'diffuse')
     tc = anim.frame(i, 'teamcolor')[..., 0] if 'teamcolor' in anim.layers else np.zeros(rgba.shape[:2], np.uint8)
     D = anim.frame(i, 'ao_depth')[..., 3].astype(np.float64)
-    mask = rgba[..., 3] > 0
     solid = rgba[..., 3] >= 128
+    # only what the game draws (alpha >= 128): the see-through rim, blended into drawn pixels by the warp, came out as
+    # stray pixels on the outline, most of them player-coloured (the rim carries the team mask)
+    mask = solid
+    rgba = rgba.copy(); rgba[..., 3] = np.where(solid, 255, 0)
+    tc = rim_team(tc, solid)
     D = unclip(D, solid, tilt, BETA)
     Dm = median3(np.where(solid, D, np.nan))
     D = np.where(np.isfinite(Dm), Dm, D)
     D = denoise(D, solid)
-    # edge pixels (alpha < 128) take their nearest solid neighbour's depth
-    if solid.any():
-        _, (iy, ix) = ndimage.distance_transform_edt(~solid, return_indices=True)
-        D = D[iy, ix]
-    out, tco, up, st = warp(rgba, tc, D, mask, tilt, elev, k)
-    rgba, tc, st = clean(out, tco, st)
+    out, tco, up, st, gaps = warp(rgba, tc, D, mask, tilt, elev, k)
+    out, tco, st = clean(out, tco, st)
+    if SMOOTH:
+        out, tco, st = smooth(out, tco, st)
+    if BRIDGES:
+        out, tco, st = bridge(out, tco, st, gaps, rgba)
+    rgba, tc = out, tco
     if TIDY and whole(mask):
         rgba, tc, st = tidy(rgba, tc, st)
     return (rgba, tc, up, st) if unsure else (rgba, tc, up)
+
+
+def rim_team(tc, solid):
+    """The team mask without its rim: Remastered's is high on the sprite's outermost ring of pixels and 0 two pixels in
+    (the Dragoon's gold shoulders), so drawn opaque that ring is a player-coloured outline. A rim pixel keeps at most
+    the strongest mask within 2 px inside it, so team-coloured parts reaching the outline (the plate's flanges) keep
+    their colour there."""
+    rim = solid & ndimage.binary_dilation(~solid, np.ones((3, 3)))
+    inside = ndimage.grey_dilation(np.where(solid & ~rim, tc, 0), size=(5, 5))
+    return np.where(rim, np.minimum(tc, inside), tc).astype(tc.dtype)
+
+
+def smooth(rgba, tc, unsure):
+    """The outline without the slivers the warp leaves where a surface is seen edge-on (the dark drips under the
+    Dragoon's shoulders): what an opening by a 3x3 square removes is dropped, then clean()'s specks."""
+    m = rgba[..., 3] > 0
+    o = ndimage.binary_opening(np.pad(m, 2), np.ones((3, 3), bool))[2:-2, 2:-2]
+    rgba = rgba.copy(); rgba[~o] = 0
+    return clean(rgba, np.where(o, tc, 0).astype(tc.dtype), unsure & o)
 
 
 def whole(mask, speck=30):

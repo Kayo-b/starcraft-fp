@@ -340,6 +340,18 @@ sprites, reshaped for the eye-level view, with GazPrash's 2d-to-3d-voxelizer.
     body, up to 960 px. It closes notches narrower than 3 px and fills holes up to 1500 px: the hollow under the
     Lurker's shell opens 500-900 px holes in groups 9-21, past `clean`'s 400. Added pixels take the nearest colour and
     join the unsure mask for the repaint.
+    The Dragoon (2026-11-04; the user: "some pixel fragments on its borders and the spinning part in the bottom is
+    detached from the main dragoon body"). The loose part is the rear feet: the body hid their legs from the original
+    camera, and lowered to eye level the feet move down, away from it (0.52 loose pieces a frame, 5.2 specks, 394
+    bright player-coloured outline pixels). Every relief frame now warps only the pixels the game draws (alpha >= 128;
+    the see-through rim, blended in, made the stray outline pixels), and the team mask loses its outermost ring
+    (`rim_team`: Remastered's mask is high on it and 0 two pixels in, a red outline once drawn opaque; a rim pixel
+    keeps at most the mask within 2 px inside, so the plate's flanges stay red). `--relief-smooth` drops slivers
+    thinner than 3 px from the outline; `--relief-bridges` joins a piece the warp cut off back to the main one through
+    the hidden surface (the farther side's colour times 0.45, no player colour, up to 48 rows, filled across up to
+    7 px so it is not a comb). Unlike `tidy` it keeps the piece. Result: 0 loose pieces, 0 specks, 68 outline pixels
+    (the original: 456). `relief_check.py ORIGINAL EYE` measures the three and fails on a loose piece or speck the
+    original lacks. The two options are on for the Dragoon only; the other relief units keep their files until rebuilt.
   - Calibrated tilts: Marine 31, Medic 41, Hydralisk 42, Lurker 42 (poor fit), Firebat 44, turret 44.5, tank 45,
     Overlord 46, Vulture 46 (poor), Drone 47, SCV 49, Zergling 38.5.
   - Memory: the Siege Tank's grid bounds are 306 x 306 x 633 (59M voxels, 5 GB a pose; three in parallel ran the

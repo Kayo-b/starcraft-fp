@@ -146,6 +146,7 @@ change.
 | 7.4 | `raynor-squad` | Raynor (the hero Marine) leads a squad of five Marines and a Medic in missions ("FP Squad", the menu's Squad page); Raynor's Raiders | `done` |
 | 7.5 | `zerg-protoss-start` | Zerg and Protoss from their side: support calls by race (Observer/Shuttle/Scouts, Overlord/Overlord/Mutalisks), Zerg burrow, Protoss shields, G and Z in every hero mode, the map's races kept; Fenix's Vanguard and Hunter Killer | `done` |
 | 7.6 | `zerg-protoss-director` | the production director, squads and command menu for Protoss and Zerg (power; larvae and drones), so multiplayer and skirmish play from their side too | `todo` |
+| 7.7 | `eyelevel-relief-edges` | the user's look at the eye-level Dragoon: no stray or player-coloured pixels on its outline, the rear feet joined back to the body (`relief_eye.py`; `relief_check.py`) | `done` |
 | 8 | `trigger-engine-full` | Use Map Settings compatibility | `todo` |
 | 9 | `campaign-ai`, `campaign-mode` | `aiscript.bin` interpreter; the original campaigns in first person | `todo` |
 

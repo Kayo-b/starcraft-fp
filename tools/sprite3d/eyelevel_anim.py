@@ -11,7 +11,8 @@ box centres (the game's renderer) and copied frames line up. The box grows evenl
 Output: an anim with "diffuse" (DXT5) and "teamcolor" (DXT1) layers, a contact sheet, the voxel models
 (OUT_DIR/models/gNN.npz, reused when present) and log.txt.
 
-    eyelevel_anim.py ANIM OUT_DIR [--elev E] [--calib TILT,AXIS] [--no-soles] [--gate G] [--relief [--relief-tidy]] [--jobs J]
+    eyelevel_anim.py ANIM OUT_DIR [--elev E] [--calib TILT,AXIS] [--no-soles] [--gate G]
+                     [--relief [--relief-tidy] [--relief-smooth] [--relief-bridges]] [--jobs J]
 --no-soles: for units that fly or hover (their undersides are not soles: unit_voxel.cut_soles).
 --floor Z: for a part sitting on another (a turret on its hull, turret_seat.py gives Z): cut below that height instead.
 --refine MODEL: clean the rebuilt frames with refine.py's model (trained on renders made without the frame they stand in for).
@@ -54,10 +55,12 @@ def render_group(job):
 
 
 def relief_frame(job):
-    path, i, tilt, elev, k, join, tidy = job
+    path, i, tilt, elev, k, join, tidy, smooth, bridges = job
     import relief_eye
     relief_eye.JOIN = join
     relief_eye.TIDY = tidy
+    relief_eye.SMOOTH = smooth
+    relief_eye.BRIDGES = bridges
     from anim import Anim as _A
     a = _A(path)
     rgba, tc, up, un = relief_eye.frame_eye(a, i, tilt, elev, k, unsure=True)
@@ -173,6 +176,8 @@ if __name__ == '__main__':
     ap.add_argument('--refine', help='clean-up model (refine.py) applied to the rebuilt frames')
     ap.add_argument('--relief-join', type=float, default=10.0, help='relief_eye.JOIN (the Vulture: 4, its red underside drips at 10)')
     ap.add_argument('--relief-tidy', action='store_true', help='relief_eye.TIDY: one-piece frames stay one piece (the Lurker)')
+    ap.add_argument('--relief-smooth', action='store_true', help='relief_eye.SMOOTH: slivers dropped from the outline (the Dragoon)')
+    ap.add_argument('--relief-bridges', action='store_true', help='relief_eye.BRIDGES: pieces the warp cut off joined back (the Dragoon)')
     ap.add_argument('--floor', type=float, help='cut below this height (HD px above the box centre point): a turret on its hull')
     ap.add_argument('--jobs', type=int, default=6)
     o = ap.parse_args()
@@ -220,7 +225,7 @@ if __name__ == '__main__':
         ks = [float(np.load(npzs[g])['k']) for g in rebuilt]
         k = float(np.median(ks)) if ks else -1.3
         with Pool(o.jobs) as p:
-            relief = dict(zip(others, p.map(relief_frame, [(o.anim, i, tilt, o.elev, k, o.relief_join, o.relief_tidy) for i in others])))
+            relief = dict(zip(others, p.map(relief_frame, [(o.anim, i, tilt, o.elev, k, o.relief_join, o.relief_tidy, o.relief_smooth, o.relief_bridges) for i in others])))
         log('%d frames redrawn by their own depth (k %.2f)' % (len(others), k))
     placed, masks = [], {}
     for i in range(len(a.frames)):
