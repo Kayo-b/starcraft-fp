@@ -38,7 +38,9 @@ UNITS = [
     ('lurker', 'main_920.anim', False, 'zerg', ['--relief-tidy']),
     ('probe', 'main_137.anim', True, 'protoss'),
     ('zealot', 'main_151.anim', False, 'protoss'),
-    ('dragoon', 'main_122.anim', False, 'protoss'),
+    # its body faces the camera in every direction (not a turning model: every frame by its own depth); the warp cuts
+    # the rear feet off (the body hid their legs) and leaves slivers on the outline
+    ('dragoon', 'main_122.anim', False, 'protoss', ['--calib', '36,0', '--gate', '1.01', '--relief-smooth', '--relief-bridges']),
 ]
 
 
