@@ -12,7 +12,8 @@
 // build, train, morph, building morph, train fighter, research, upgrade, orders), so multiplayer, recordings and the other
 // player see nothing new. In a two-player game a command lands a few frames later; what it ordered is remembered (a
 // producer's "busy until", a building plan's "pending until") so it is not ordered twice. It puts the player's selection
-// back after acting.
+// back after acting. List order is funding priority: an entry short of minerals stops the ones below from spending; one
+// short of gas only holds the gas back from them (they may still spend minerals).
 #pragma once
 #include "fp_game.h"
 #include "fp_techtree.h"
@@ -155,8 +156,11 @@ private:
 		if ((k == UnitTypes::Zerg_Egg || k == UnitTypes::Zerg_Lurker_Egg || k == UnitTypes::Zerg_Cocoon) && !u.build_queue.empty() && u.build_queue.front()->id == t && !fn().unit_dying(&u))
 			n += t == UnitTypes::Zerg_Zergling || t == UnitTypes::Zerg_Scourge ? 2 : 1; }
 		return n; }
-	// A building morphing into t (Lair, Hive, Greater Spire, Sunken or Spore Colony).
-	bool morphing_into(UnitTypes t) { for (unit_t& u : mine()) if ((u.unit_type->id == t && !fn().u_completed(&u)) || (!u.build_queue.empty() && u.build_queue.front()->id == t && u.order_type->id == Orders::ZergBuildingMorph)) return true; return false; }
+	// A building morphing into t (Lair, Hive, Greater Spire, Sunken or Spore Colony): ordered, or under way (OpenBW keeps
+	// the old type while it morphs, the new one at the front of its build queue, order IncompleteMorphing).
+	bool morphing_into(UnitTypes t) { for (unit_t& u : mine()) { Orders o = u.order_type->id;
+		if ((u.unit_type->id == t && !fn().u_completed(&u)) || (!u.build_queue.empty() && u.build_queue.front()->id == t && (o == Orders::ZergBuildingMorph || o == Orders::IncompleteMorphing))) return true; }
+		return false; }
 	unit_t* free_larva() { for (unit_t& u : mine()) if (u.unit_type->id == UnitTypes::Zerg_Larva && completed(&u) && !busy_.count(uid(&u))) return &u; return nullptr; }
 	// Morph one larva into t (a Drone, an Overlord, a combat unit).
 	bool larva_morph(UnitTypes t, int now) { unit_t* l = free_larva(); if (!l) return false; order_select(l); g_.morph_as(me_, t); busy_[uid(l)] = now + 24; return true; }
@@ -358,7 +362,7 @@ private:
 			if (how == tech::Make::larva || how == tech::Make::morph_unit) { // each larva (Hydralisk, Mutalisk) selected and morphed
 				for (unit_t& p : mine()) { if (p.unit_type->id != it.at || !completed(&p) || busy_.count(uid(&p)) || p.order_type->id == Orders::ZergUnitMorph) continue;
 					++idle_producers; if (made >= need) break;
-					if (!afford()) { e.status = "needs money"; return kNeedMoney; }
+					if (!afford()) return short_of(ut->mineral_cost, e);
 					if (!supply_ok()) { e.status = "needs supply"; return kWait; }
 					order_select(&p); g_.morph_as(me_, (UnitTypes)it.id); busy_[uid(&p)] = now + 24; minerals_ -= ut->mineral_cost; gas_ -= ut->gas_cost;
 					made += it.id == (int)UnitTypes::Zerg_Zergling || it.id == (int)UnitTypes::Zerg_Scourge ? 2 : 1; if (how == tech::Make::larva) ++list_turns_; }
@@ -367,7 +371,7 @@ private:
 			}
 			for (unit_t& p : mine()) { if (p.unit_type->id != it.at || !completed(&p) || (it.addon != UnitTypes::None && !has_addon(&p, it.addon)) || p.build_queue.size() >= 2 || busy_.count(uid(&p)) || fn().unit_is_building_addon(&p) || fn().unit_is_disabled(&p)) continue;
 				++idle_producers; if (made >= need) break;
-				if (!afford()) { e.status = "needs money"; return kNeedMoney; }
+				if (!afford()) return short_of(ut->mineral_cost, e);
 				if (!supply_ok()) { e.status = "needs supply"; return kWait; }
 				order_select(&p); g_.train_as(me_, (UnitTypes)it.id); busy_[uid(&p)] = now + 24; minerals_ -= ut->mineral_cost; gas_ -= ut->gas_cost; ++made; }
 			if (!idle_producers && minerals_ >= 400 && count(it.at, false) < 3 && !planned(it.at)) build(it.at, now); // more production when it cannot keep up
@@ -379,8 +383,9 @@ private:
 			for (UnitTypes n : it.needs) if (!ensure(n, now, why)) { e.status = why; return kWait; }
 			if (!ensure(it.at, now, why)) { e.status = why; return kWait; }
 			const tech_type_t* tt = fn().get_tech_type((TechTypes)it.id);
+			if (tt->gas_cost > 0 && !gas_ok(now, why)) { e.status = why; return kWait; }
 			for (unit_t& u : mine()) { if (!tech::satisfies(u.unit_type->id, it.at) || !completed(&u) || u.building.researching_type || u.building.upgrading_type || !u.build_queue.empty() || busy_.count(uid(&u))) continue;
-				if (minerals_ < tt->mineral_cost || gas_ < tt->gas_cost) { e.status = "needs money"; return kNeedMoney; }
+				if (minerals_ < tt->mineral_cost || gas_ < tt->gas_cost) return short_of(tt->mineral_cost, e);
 				order_select(&u); g_.research_as(me_, (TechTypes)it.id); busy_[uid(&u)] = now + 24; minerals_ -= tt->mineral_cost; gas_ -= tt->gas_cost; e.status = "researching"; return kProduced; }
 			e.status = "waiting for a free " + nice(it.at); return kWait;
 		}
@@ -394,12 +399,19 @@ private:
 		if (!ensure(it.at, now, why)) { e.status = why; return kWait; }
 		const upgrade_type_t* gt = fn().get_upgrade_type((UpgradeTypes)it.id);
 		int mc = gt->mineral_cost_base + gt->mineral_cost_factor * level, gc = gt->gas_cost_base + gt->gas_cost_factor * level;
+		if (gc > 0 && !gas_ok(now, why)) { e.status = why; return kWait; }
 		for (unit_t& u : mine()) { if (!tech::satisfies(u.unit_type->id, it.at) || !completed(&u) || u.building.researching_type || u.building.upgrading_type || !u.build_queue.empty() || busy_.count(uid(&u))) continue;
-			if (minerals_ < mc || gas_ < gc) { e.status = "needs money"; return kNeedMoney; }
+			if (minerals_ < mc || gas_ < gc) return short_of(mc, e);
 			order_select(&u); g_.upgrade_as(me_, (UpgradeTypes)it.id); busy_[uid(&u)] = now + 24; minerals_ -= mc; gas_ -= gc; e.status = "upgrading"; return kProduced; }
 		e.status = "waiting for a free " + nice(it.at); return kWait;
 	}
 	int count_type(int id) { int n = 0; for (unit_t& u : mine()) if (same_type(&u, id) && !fn().unit_dying(&u)) ++n; return n; }
+	// An entry that could go ahead but cannot afford it: short of minerals, it stops the entries below from spending
+	// (kNeedMoney); short of gas only, it holds back the gas (the entries below may still spend minerals).
+	int short_of(int minerals, Entry& e) {
+		if (minerals_ < minerals) { e.status = "needs money"; return kNeedMoney; }
+		e.status = "needs gas"; gas_ = 0; return kWait;
+	}
 
 	// ---- Carriers and Reavers armed ----
 	void fighters(int now) {

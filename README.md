@@ -137,9 +137,10 @@ Guardians and Devourers from Mutalisks. Archons and Dark Archons (two units merg
 
 ### Skirmish, squads and the command menu (`--game MAP --skirmish`)
 Your hero next to a melee base (a town hall and four workers of your race, `--race R`), with the production director running for you,
-as in a multiplayer game, against the AI (`src/fp_ai.h`, Terran whatever your race): its own director and squads, a build that grows in steps (Marines; at 3 minutes an Academy, Stim
-Packs, Medics and Firebats; at 7 Siege Tanks and Siege Mode; at 9 upgrades), attack waves on your base once its Alpha squad is big enough,
-and its hero going with them. `--ai easy|normal|hard`: the first wave no earlier than 8 / 6 / 4 minutes, then every 4 / 3 / 2, of 6 / 8 / 12
+as in a multiplayer game, against the AI (`src/fp_ai.h`; its race is `--enemy R`, Terran when not given): its own director and squads,
+a build that grows in steps (Terran: Marines; at 3 minutes an Academy, Stim Packs, Medics and Firebats; at 7 Siege Tanks and Siege Mode;
+at 9 upgrades. Protoss: Zealots; Dragoons and Singularity Charge; Reavers and an Observer; upgrades. Zerg: Zerglings; Hydralisks and
+Metabolic Boost; Lurkers; upgrades), attack waves on your base once its Alpha squad is big enough, and its hero going with them. `--ai easy|normal|hard`: the first wave no earlier than 8 / 6 / 4 minutes, then every 4 / 3 / 2, of 6 / 8 / 12
 units. You play the hero and command through the **command menu** (below):
 - **Squads**: Escort (follows you), Alpha and Bravo (attack here, move here, hold, follow me, defend the base; Bravo starts defending the
   base), and "new units join ..." for each. Units made for the list join the squad that was chosen; other combat units join Bravo. Orders
@@ -299,7 +300,8 @@ the latency table and the waiting indicator's timing; every game recorded and pl
 free movement, plus a single-player FPS game, each frame's state as recorded; built with AddressSanitizer), `fp_trigtest` (mission scenarios
 built over the map load raw and as .scm, mission setup, the hero, per-hero tuning, unsupported triggers, all parity maps Victory, enemy behaviour (an allied player's squad leaving the hero alone, a cloaked hero unseen and unheard), the squad missions played
 through for each race (the squad following, holding, attacking; the race's scan and airstrike units; the waves; Victory; the hero's death), determinism),
-`fp_aitest` (the skirmish AI: its build by 10 minutes, a wave at your base, your selection untouched, two runs equal, difficulty),
+`fp_aitest` (the skirmish AI: its build by 10 minutes, a wave at your base, your selection untouched, two runs equal, difficulty; a
+Protoss and a Zerg AI's steps and waves),
 `fp_dirtest` (each race's tech table against OpenBW, the economy, a tech path from a bare base, placement, list order, maintain, expansion,
 the selection put back; Protoss and Zerg: the economy, Dragoons and Singularity Charge, a Lurker, Zerglings from larvae, a Carrier and a
 Reaver armed, a Photon Cannon and a Sunken Colony placed by hand, a Zerg expansion; the command menu's keys and counts; the command icons decoded, malformed files refused), `fp_assettest` (PNG/OGG decode vs independent values, mixer).

@@ -82,7 +82,7 @@ static constexpr double kScopeZoom = 3.0; // the Ghost's sniper scope: the field
 struct Args {
 	std::string data, input, game_map, screenshot, weapons, models, eyelevel; bool replay = true, topdown = false, autotest = false, fullscreen = false, no_capture = false, selftest_input = false, fps = false, mission = false, director = false, no_director = false, skirmish = false, direct = true, order_move = false, no_vsync = false, model_units = false, inspect = false; int fire_rate = 200, range_pct = 200, speed_pct = 90, inspect_type = 0;
 	int rw = 640, rh = 400, ww = 1280, wh = 800, start_frame = 0; double speed = 1.0, sens = 1.0; // sens: mouse turn/look rate (--sens)
-	race_t race = race_t::terran, enemy = race_t::protoss;
+	race_t race = race_t::terran, enemy = race_t::protoss; bool enemy_given = false; // --enemy: the skirmish AI's race only when given (else Terran)
 	RenderParams rp;
 	bool net = false; NetOptions netopt; // --host / --join
 	std::string record, watch; bool no_record = false; // --record FILE / --no-record, --watch FILE
@@ -150,7 +150,7 @@ struct Session {
 			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
 			r->set_viewer(game->owner()); // the fog of war: other players' units only where yours see them
 		} else if (!a.game_map.empty() && a.skirmish) { // a melee base and a hero each, as in multiplayer, single player
-			replay = false; skirmish = true; game = std::make_unique<Game>(); game->open(a.data, a.game_map, a.race, race_t::terran, 1, false); // the AI plays Terran (its director's tech table)
+			replay = false; skirmish = true; game = std::make_unique<Game>(); game->open(a.data, a.game_map, a.race, a.enemy_given ? a.enemy : race_t::terran, 1, false); // the AI plays --enemy (Terran when not given)
 			fps = std::make_unique<Fps>(*game, 7, a.fire_rate, a.range_pct, a.speed_pct, a.direct, true);
 			if (!fps->start()) error("the map has no room for the heroes at the start locations");
 			ai = std::make_unique<Ai>(*game, *fps, game->enemy(), Ai::level(a.ai_level));
@@ -425,7 +425,7 @@ int main(int argc, char** argv) {
 		else if (k == "--no-vsync") a.no_vsync = true;
 		else if (k == "--weapons") a.weapons = next();
 		else if (k == "--race") a.race = parse_race(next());
-		else if (k == "--enemy") a.enemy = parse_race(next());
+		else if (k == "--enemy") { a.enemy = parse_race(next()); a.enemy_given = true; }
 		else if (k == "--res") sscanf(next(), "%dx%d", &a.rw, &a.rh);
 		else if (k == "--window") sscanf(next(), "%dx%d", &a.ww, &a.wh);
 		else if (k == "--sim-speed") a.speed = atof(next());
@@ -959,8 +959,11 @@ int main(int argc, char** argv) {
 			// 6 Expand
 			K(4.0, "C", [&] { push_char('c'); }); K(4.05, "6", [&] { push_char('6'); });
 			K(4.15, "check expand", [&] { st.check("6: the director is expanding", !menu.open && s.director->expanding());
-				int me = G().enemy(), queued = 0, scv = G().st().unit_counts[me][UnitTypes::Terran_SCV]; for (unit_t& u : G().st().player_units[me]) if (u.unit_type->id == UnitTypes::Terran_Command_Center) queued += (int)u.build_queue.size();
-				st.check(bwgame::format("the AI plays the other side: its list (%d entries), SCVs in training (%d) or trained (%d)", (int)s.ai->director().entries().size(), queued, scv).c_str(), s.ai && !s.ai->director().entries().empty() && (queued > 0 || scv > 4)); });
+				int me = G().enemy(), queued = 0; const Director::Kit ak = Director::kit((int)G().st().players[me].race); int scv = G().st().unit_counts[me][ak.worker];
+				for (unit_t& u : G().st().player_units[me]) if (tech::satisfies(u.unit_type->id, ak.hall) || (u.unit_type->id == UnitTypes::Zerg_Egg && !u.build_queue.empty() && u.build_queue.front()->id == ak.worker)) queued += (int)u.build_queue.size(); // a Drone's egg
+				const std::string first = s.ai && !s.ai->director().entries().empty() ? s.ai->director().entries().back().item->name : "";
+				st.check(bwgame::format("the AI plays the other side (race %d): its list (%d entries, the basic unit %s), workers in training (%d) or trained (%d)", ak.race, (int)s.ai->director().entries().size(), first.c_str(), queued, scv).c_str(),
+					s.ai && !s.ai->director().entries().empty() && tech::race_of(tech::find(first)) == ak.race && (queued > 0 || scv > 4)); });
 			K(4.3, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
 		if (mission_test && s.fps->ghost()) { // the Ghost's spec-ops mission (Outpost Raid): cloak, the scope, a sniper shot, decloak

@@ -40,7 +40,8 @@ public:
 	void tick() {
 		const int now = g_.frame(); if (now % kEvery) return;
 		std::vector<unit_t*> sel = g_.selection_of(me_); issued_ = false;
-		for (auto it = member_.begin(); it != member_.end();) { unit_t* u = by_id(it->first); if (!u || g_.fn().unit_dying(u) || u->owner != me_) it = member_.erase(it); else ++it; }
+		for (auto it = member_.begin(); it != member_.end();) { unit_t* u = by_id(it->first); // gone, or no soldier any more (a Drone became a building)
+			if (!u || g_.fn().unit_dying(u) || u->owner != me_ || g_.fn().ut_worker(u) || g_.fn().ut_building(u)) it = member_.erase(it); else ++it; }
 		if (auto_join_) for (unit_t& u : g_.st().player_units[me_]) if (combat(&u) && !member_.count(uid(&u))) join(&u, kBravo);
 		unit_t* hero = f_ ? f_->hero(me_) : nullptr;
 		for (int s = 0; s < kSquads; ++s) {
@@ -79,6 +80,8 @@ private:
 		if (g_.fn().unit_dying(u) || !g_.fn().u_completed(u) || g_.fn().ut_worker(u) || g_.fn().ut_building(u) || g_.fn().ut_turret(u)) return false;
 		if (f_ && u == f_->hero(me_)) return false;
 		UnitTypes t = u->unit_type->id; if (t == UnitTypes::Spell_Scanner_Sweep || t == UnitTypes::Spell_Dark_Swarm || t == UnitTypes::Spell_Disruption_Web || t == UnitTypes::Terran_Nuclear_Missile) return false;
+		// Zerg: what is still to hatch (a larva can become a Drone, and stays the same unit) and the Overlords (supply)
+		if (t == UnitTypes::Zerg_Larva || t == UnitTypes::Zerg_Egg || t == UnitTypes::Zerg_Cocoon || t == UnitTypes::Zerg_Lurker_Egg || t == UnitTypes::Zerg_Overlord) return false;
 		return true;
 	}
 public:
