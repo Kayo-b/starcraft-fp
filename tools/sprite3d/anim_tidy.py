@@ -10,11 +10,13 @@ under its tail, the Firebat's visor with "red pixel fragments"):
   without a mask (groups redrawn by their own depth before masks were kept) get only this rule;
 - gaps narrower than 3 px and holes up to --hole px are closed where the render was unsure, in the nearest colour;
 - --visor (the Firebat): red pixels inside the green visor take the mean of the visor's pixels around them;
-- --treads N (the Siege Tank hull, with --no-slivers: the drips are where its tread fronts end): notches in the bottom
-  outline narrower than N px closed, in the directions --tread-dirs (the tread fronts toward or away from the viewer).
+- --treads REACH (the Siege Tank hull, with --no-slivers): in the directions --tread-dirs (the tread fronts toward or
+  away from the viewer), tread columns ending within REACH px of the game's ground line are stretched down to it. A
+  back view (0-8) takes the columns of its front counterpart (16 - d): for a left-right symmetric unit the treads cover
+  the same columns, and at the back the engine block is as dark as they are.
 Deaths (frames after the directional groups) are copied.
 
-    anim_tidy.py ORIGINAL.anim EYE.anim MASKS.npz OUT_DIR [--visor] [--hole N] [--no-slivers] [--treads N]
+    anim_tidy.py ORIGINAL.anim EYE.anim MASKS.npz OUT_DIR [--visor] [--hole N] [--no-slivers] [--treads REACH]
 Writes OUT_DIR/main_NNN.anim (the eye-level file's name) and OUT_DIR/log.txt. Run with the venv python."""
 import argparse
 import os
@@ -89,33 +91,61 @@ def pieces(mask, speck=30):
     return int((ndimage.sum_labels(mask, lab, range(1, n + 1)) >= speck).sum()) if n else 0
 
 
-def treads(rgba, tc, n=9):
-    """The Siege Tank's tread fronts (the user, 2026-11-04: "missing pixels on the front and back ... in the treadmill
-    lower part"): the carving thins them into drips. In the lower half of the frame, notches in the bottom outline
-    narrower than n px are closed down to the drips beside them (a grey closing of each column's lowest drawn row), in
-    the colour and mask of the nearest drawn pixel above. Wider gaps (under the hull, between the treads) stay.
-    Returns rgba, team mask and the pixels added."""
+def tread_body(m):
+    """The drawn mask without drips (runs under 5 px wide), and each column's lowest row of it (-1: none)."""
+    body = ndimage.binary_opening(m, np.ones((1, 5), bool))
+    return body, np.array([np.flatnonzero(body[:, x]).max() if body[:, x].any() else -1 for x in range(m.shape[1])])
+
+
+def tread_columns(rgba, gy, reach):
+    """In a front view's tile, with the ground at row gy: the tread columns. Their body ends within `reach` px above
+    the ground, and their lowest 30 body px are not the hull's blue-white (blue over red by 6 in a fifth of them or
+    more: the belly between the treads). Gaps of 4 columns or less inside a run are joined, runs under 6 dropped."""
     m = rgba[..., 3] >= 128
-    H, W = m.shape
-    has = m.any(0)
-    if not has.any():
-        return rgba, tc, np.zeros_like(m)
-    bottom = np.where(has, H - 1 - np.argmax(m[::-1], 0), -1)
-    env = np.where(has, np.maximum(ndimage.grey_closing(bottom, size=n), bottom), -1)
+    body, bot = tread_body(m)
+    rgb = rgba[..., :3].astype(int)
+    out = np.zeros(m.shape[1], bool)
+    for x in np.flatnonzero((bot >= 0) & (gy - 1 - bot <= reach)):
+        ys = np.flatnonzero(body[:, x])
+        ys = ys[ys > ys.max() - 30]
+        out[x] = np.mean(rgb[ys, x, 2] > rgb[ys, x, 0] + 6) < 0.2
+    out = ndimage.binary_closing(out, np.ones(5, bool)) & (bot >= 0)
+    lab, n = ndimage.label(out)
+    for k in range(1, n + 1):
+        if (lab == k).sum() < 6:
+            out[lab == k] = False
+    return out
+
+
+def treads(rgba, tc, gy, cols, band=40):
+    """The Siege Tank's tread fronts down to the ground (the user, 2026-11-04: "the tank still has a missing bottom
+    treadmill part"; the carving loses where they wrap down to the floor). In each run of tread columns `cols`, a
+    column's rows from 40 px above the run's median body bottom to its own body bottom are stretched down to row gy - 1
+    (nearest row), so the plates continue a little taller and the drips are covered. The tile grows downward when it
+    ends above the ground (its top-left, so its block grid, kept). Returns rgba, team mask and the pixels added."""
+    m = rgba[..., 3] >= 128
+    if gy > m.shape[0]:
+        p = gy - m.shape[0]
+        rgba, tc, m = np.pad(rgba, ((0, p), (0, 0), (0, 0))), np.pad(tc, ((0, p), (0, 0))), np.pad(m, ((0, p), (0, 0)))
+    body, bot = tread_body(m)
+    out, otc = rgba.copy(), tc.copy()
     add = np.zeros_like(m)
-    top = np.argmax(m, 0)
-    for x in np.flatnonzero(has):
-        add[top[x]:env[x] + 1, x] = True
-    add &= ~m
-    rows = np.flatnonzero(m.any(1))
-    add[:(rows.min() + rows.max()) // 2] = False
-    rgba, tc = rgba.copy(), tc.copy()
-    if add.any():
-        _, (iy, ix) = ndimage.distance_transform_edt(~m, return_indices=True)
-        rgba[add] = rgba[iy[add], ix[add]]
-        rgba[add, 3] = 255
-        tc[add] = tc[iy[add], ix[add]]
-    return rgba, tc, add
+    lab, n = ndimage.label(cols & (bot >= 0))
+    for k in range(1, n + 1):
+        xs = np.flatnonzero(lab == k)
+        top = int(np.median(bot[xs])) - band
+        for x in xs:
+            b = bot[x]
+            if b >= gy - 1 or b <= top:
+                continue
+            dst = np.arange(max(top, 0), gy)
+            src = top + np.round((dst - top) * (b - top) / (gy - 1 - top)).astype(int)
+            ok = body[src, x]
+            out[dst[ok], x] = rgba[src[ok], x]
+            out[dst[ok], x, 3] = 255
+            otc[dst[ok], x] = tc[src[ok], x]
+            add[dst[ok & ~m[dst, x]], x] = True
+    return out, otc, add
 
 
 def dir_set(spec):
@@ -179,7 +209,7 @@ if __name__ == '__main__':
     ap.add_argument('--visor', action='store_true', help="refill red pixels inside the green visor (the Firebat)")
     ap.add_argument('--hole', type=int, default=40, help='unsure holes up to this many px are closed')
     ap.add_argument('--no-slivers', action='store_true', help='the piece rule only: no unsure slivers dropped or gaps closed')
-    ap.add_argument('--treads', type=int, default=0, help="bottom-outline notches narrower than this closed (the Siege Tank: 9)")
+    ap.add_argument('--treads', type=int, default=0, help="tread columns ending within this many px of the ground stretched down to it (the Siege Tank: 26)")
     ap.add_argument('--tread-dirs', default='0-3,13-16', help='directions --treads applies to (the tread fronts face the viewer)')
     o = ap.parse_args()
     orig, e, M = Anim(o.original), Anim(o.eye), np.load(o.masks)
@@ -193,6 +223,8 @@ if __name__ == '__main__':
     placed, touched, changed, hulls = [], set(), {}, {}
     drop_n = add_n = visor_n = cleaned = nomask = tread_n = 0
     tdirs = dir_set(o.tread_dirs)
+    bottoms = sorted(f[3] + f[5] for f in e.frames)
+    ground = bottoms[len(bottoms) // 2]  # the game's ground line (fp_assets.h: the median frame bottom, box rows)
     for i in range(len(e.frames)):
         x, y, xo, yo, w, h = e.frames[i]
         rgba = e.frame(i, 'diffuse', boxed=False)
@@ -201,9 +233,18 @@ if __name__ == '__main__':
         if i < ndir:  # directional: unsure slivers and gaps where there is a mask, the piece rule everywhere
             unsure = M[key] if key in M.files and M[key].shape == (h, w) and not o.no_slivers else np.zeros((h, w), bool)
             tread_add = np.zeros((h, w), bool)
-            if o.treads and i % 17 in tdirs:  # before the piece rule: the drips it closes down to count
-                rgba, tc, tread_add = treads(rgba, tc, o.treads)
+            d = i % 17
+            if o.treads and d in tdirs:  # before the piece rule
+                f = i - d + (d if d >= 9 else 16 - d)  # the front view the tread columns are found in
+                fcols = tread_columns(e.frame(f, 'diffuse', boxed=False), ground - e.frames[f][3], o.treads)
+                cols = np.zeros(w, bool)
+                for c in np.flatnonzero(fcols):  # the same box columns in this tile
+                    if 0 <= e.frames[f][2] + c - xo < w:
+                        cols[e.frames[f][2] + c - xo] = True
+                rgba, tc, tread_add = treads(rgba, tc, ground - yo, cols)
                 tread_n += int(tread_add.sum())
+                if rgba.shape[0] > h:  # the tile grew down to the ground
+                    unsure = np.pad(unsure, ((0, rgba.shape[0] - h), (0, 0)))
             nomask += not unsure.any()
             rgba, tc, dropped, add = tidy(rgba, tc, unsure, pieces(orig.frame(i, 'diffuse')[..., 3] >= 128), o.hole)
             add |= tread_add & ~dropped
@@ -213,7 +254,8 @@ if __name__ == '__main__':
             cleaned += 1; drop_n += int(dropped.sum()); add_n += int(add.sum()); visor_n += nv
             if dropped.any() or add.any() or nv:
                 touched.add(i)
-            changed[i] = ndimage.binary_dilation(dropped | add | np.any(rgba[..., :3] != e.frame(i, 'diffuse', boxed=False)[..., :3], -1), SQ)
+            changed[i] = ndimage.binary_dilation(dropped | add | np.pad(np.any(rgba[:h, :, :3] != e.frame(i, 'diffuse', boxed=False)[..., :3], -1),
+                                                                       ((0, rgba.shape[0] - h), (0, 0))), SQ)[:h]
         # every frame keeps its tile as it was (not cropped again): the same 4x4 DXT blocks, so the pixels this tool left
         # alone re-encode as they were
         placed.append((xo - e.box_w / 2.0, yo - e.box_h / 2.0, rgba, tc))

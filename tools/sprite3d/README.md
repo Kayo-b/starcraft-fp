@@ -411,16 +411,25 @@ sprites, reshaped for the eye-level view, with GazPrash's 2d-to-3d-voxelizer.
     - **Results.** Frames with a loose piece or speck the original lacks: Zergling 161 -> 0, Firebat 3 -> 0, tank
       hull 20 -> 0 (the drips under the treads). Red in the Firebat's visor: up to 22 a frame -> up to 3.
       `starcraft-data/eyelevel-versions/tidy-v1` (README, logs, before/after sheets).
-  - **The tank's treads** (2026-11-04, roadmap 7.12; the user, on tidy-v1: "missing pixels on the front and back ...
-    in the treadmill lower part"). The carving thins the tread fronts into drips, and tidy-v1's unsure-sliver rule
-    dropped them, so the treads ended high and ragged.
-    - `anim_tidy.py --treads N` closes each notch in the lower half's bottom outline narrower than N px down to the
-      drips beside it (a grey closing of each column's lowest drawn row), in the colour and mask above. It applies
-      to the directions in `--tread-dirs` (0-3, 13-16: the tread fronts toward or away from you). In side views the
-      gaps between tread teeth are real.
+  - **The tank's treads** (2026-11-04, roadmaps 7.12 and 7.13). The user, on tidy-v1: "missing pixels on the front and
+    back ... in the treadmill lower part". The carving loses where the tread fronts wrap down to the floor, and leaves
+    drips there. tidy-v1's unsure-sliver rule dropped the drips.
+    - 7.12 closed the notches between drips (tidy-v2). The user: "still has a missing bottom treadmill part". In the
+      front and back views the tread bodies still ended 10-21 HD px above the game's ground line (the median frame
+      bottom). In 170 of 175 columns the body ended more than 4 px above it.
+    - 7.13: `anim_tidy.py --treads REACH` stretches tread columns down to the ground, in the directions in
+      `--tread-dirs` (0-3, 13-16). It replaces 7.12's closing.
+      - **Front views.** A tread column is one whose body (drips under 5 px wide left out) ends within REACH px of the
+        ground, and whose lowest 30 px are not the hull's blue-white. That leaves out the belly between the treads.
+      - **Back views.** They take the columns of their front counterpart 16 - d: at the back the engine block is as
+        dark as the treads, and for a symmetric unit the treads cover the same columns.
+      - **The stretch.** In each column, the rows from 40 px above its run's median bottom down to its own bottom are
+        stretched to the ground row. A tile that ended above the ground grows downward, its block grid kept.
+    - Side views are left alone: their tread teeth reach the ground, and the gaps between them are real.
     - `--no-slivers` keeps only the piece rule.
-    - The hull was rebuilt from clean-v1 with `--no-slivers --treads 9`: 9425 px in 31 frames, relief_check 0
-      (`eyelevel-versions/tidy-v2`).
+    - The hull is rebuilt from clean-v1 with `--no-slivers --treads 26` (`eyelevel-versions/tidy-v3`). 58515 px were
+      added in 31 frames. Short columns per front or back view went from 170-227 to 21-64: the gaps under the hull
+      and engine, and the hull's sloped ends. relief_check exits 0, and the ground line is unchanged.
   - **Editing frames by hand** (`anim_frames.py`, 2026-11-04, roadmap 7.12; the user: "i wanna edit the frames for
     the zergling and the firebat").
     - **`export ANIM OUT_DIR [--original ORIG]`.** Every frame goes on one canvas aligned on the unit's position (the
