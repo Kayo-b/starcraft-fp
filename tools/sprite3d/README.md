@@ -389,6 +389,28 @@ sprites, reshaped for the eye-level view, with GazPrash's 2d-to-3d-voxelizer.
       command line).
     - `out/dragoon/model_ingame.png` (level relief above, the model below, five headings),
       `model_walk_slow.gif` (original / level / model walking), `model_attack.png`.
+  - **Cleaning finished files** (`anim_tidy.py ORIGINAL EYE MASKS OUT [--visor]`, 2026-11-04, roadmap 7.11). The user,
+    in `--inspect`: the Zergling's "broken up shapes" between its legs and under its tail, and the Firebat's visor with
+    "red pixel fragments". Both files are repaints; the repaint kept the render's outline, so the render's unsure masks
+    (`main_NNN.masks.npz` beside it) still fit, frame for frame.
+    - **Outline, in unsure pixels.** Slivers under 3 px are dropped where the render was unsure (the carving's
+      strands under a body; the claws and spikes the originals show are sure and stay). Gaps under 3 px and holes up
+      to 40 px are closed there, in the nearest colour.
+    - **Pieces.** Each frame keeps as many pieces as its original has. The Zergling's groups 12-16 were redrawn by
+      depth before masks were kept, so they get only this rule.
+    - **Alpha** is stored as 0 or 255, and every frame keeps its tile, so its 4x4 DXT blocks stay where they were.
+      The pixels left alone re-encode at 44-59 dB; cropped again, they came out at 30-36.
+    - **`--visor` (the Firebat).** The visor is the convex hull of its pixels: green the strongest channel, over red
+      by 25, red under 150, pieces within 4 px joined. Red pixels inside it take the 5x5 mean of the visor around them.
+      - The hull is fixed per frame before encoding. Growing it pass by pass made green boxes; refilling only red
+        pieces mostly surrounded by green left the red blocks.
+      - After encoding, frames where DXT mixed red back in are refilled again inside that hull (up to 4 rounds).
+    - **`relief_check.py --visor`** counts red pixels one pixel inside the decoded visor's hull and fails above 3 in a
+      frame (`VISOR_MAX`: a block holding the red rim and the visor mixes them). The original's rim crosses its own
+      visor (up to 28 px), so it is shown, not compared.
+    - **Results.** Frames with a loose piece or speck the original lacks: Zergling 161 -> 0, Firebat 3 -> 0, tank
+      hull 20 -> 0 (the drips under the treads). Red in the Firebat's visor: up to 22 a frame -> up to 3.
+      `starcraft-data/eyelevel-versions/tidy-v1` (README, logs, before/after sheets).
   - Calibrated tilts: Marine 31, Medic 41, Hydralisk 42, Lurker 42 (poor fit), Firebat 44, turret 44.5, tank 45,
     Overlord 46, Vulture 46 (poor), Drone 47, SCV 49, Zergling 38.5.
   - Memory: the Siege Tank's grid bounds are 306 x 306 x 633 (59M voxels, 5 GB a pose; three in parallel ran the

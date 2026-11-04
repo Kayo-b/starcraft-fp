@@ -337,17 +337,20 @@ public:
 		return true;
 	}
 	// The screen box (render px) of unit u's billboard seen from cam, as render() draws it; false if it is not in front.
-	bool billboard(const Camera& cam, const unit_t* u, int& x0, int& y0, int& x1, int& y1) const {
+	bool billboard(const Camera& cam, const unit_t* u, int& x0, int& y0, int& x1, int& y1) const { return box_of(cam, u, false, x0, y0, x1, y1); }
+	// The same for the turret drawn on u (a Siege Tank's, a Goliath's); false if u has none or it is not in front.
+	bool turret_billboard(const Camera& cam, const unit_t* u, int& x0, int& y0, int& x1, int& y1) const { return box_of(cam, u, true, x0, y0, x1, y1); }
+
+private:
+	bool box_of(const Camera& cam, const unit_t* u, bool turret, int& x0, int& y0, int& x1, int& y1) const {
 		View v = view(cam);
 		for (const Vis& vi : visible(cam, nullptr, v)) {
-			const UnitView& un = units_[vi.idx]; if (un.src != u || un.turret_of >= 0) continue;
+			const UnitView& un = units_[vi.idx]; if (un.src != u || (un.turret_of >= 0) != turret) continue;
 			Draw d = geometry(cam, un, vi.depth, vi.sx, v); if (d.x1 <= d.x0 || d.y1 <= d.y0) return false;
 			x0 = d.x0; y0 = d.y0; x1 = d.x1; y1 = d.y1; return true;
 		}
 		return false;
 	}
-
-private:
 	struct View { double dirx, diry, planex, planey, proj, horizon; double eye_h; }; // eye_h: eye height above level-0 ground (px)
 	struct Vis { double depth, sx; int idx; };
 	struct Draw { const AnimSprite* sp; int frame; bool flip; int x0, x1, y0, y1; double wpx, hpx; };
@@ -669,7 +672,9 @@ private:
 			// position; drawn upright, that sinks the lower half of the art into the floor.)
 			const auto& fr = d.sp->frames[d.frame];
 			const double sf = 0.25; // HD pixels are 4x SD
-			double cx = (fr.xoff + fr.w / 2.0 - d.sp->box_w / 2.0) * sf; // horizontal anchor offset (world px)
+			// horizontal anchor offset (world px); a mirrored frame sits at the mirror of its place in the box, as the original
+			// draws it (box_w - xoff - w): a Siege Tank turret's picture is up to 7 px ahead of its pivot (the barrels)
+			double cx = (fr.xoff + fr.w / 2.0 - d.sp->box_w / 2.0) * sf; if (d.flip) cx = -cx;
 			double top = (fr.yoff - d.sp->ground) * sf;                  // frame top relative to the ground (negative = above)
 			if (hs) { // a turret: its box centre on the hull's box centre plus the turret offset, as the original composes them,
 				// for the hull frame drawn here (seen from this camera, not from the original's): OpenBW's offset table, or at

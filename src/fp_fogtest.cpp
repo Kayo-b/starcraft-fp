@@ -122,6 +122,31 @@ int main(int argc, char** argv) {
 		check(all.fog_at(theirs.x, theirs.y) == 1 && all.remembered() == 0 && av && av->look == UnitView::kSeeThrough, "no fog, nothing remembered, a cloaked unit drawn see-through for all to see");
 		std::string miss; for (int id : assets.missing_images()) miss += " " + std::to_string(id);
 		check(miss.empty(), "every unit drawn here has HD art (the Command Center and the Dark Templar through the GRP they share)" + (miss.empty() ? std::string() : ": missing" + miss));
+
+		std::cout << "mirrored frames\n";
+		// A unit facing west is drawn with its facing-east frame mirrored: seen from the south, its box (and its turret's)
+		// is the mirror image about the unit's position of its box facing east. The tank turret's picture sits up to 7 px
+		// ahead of its pivot (the barrels), so placed unmirrored it hangs 14 px off the back.
+		for (UnitTypes t : {UnitTypes::Terran_Siege_Tank_Tank_Mode, UnitTypes::Terran_Marine}) {
+			unit_t* u = spawn_near(t, mine, g.owner(), 120); std::string name = t == UnitTypes::Terran_Marine ? "Marine" : "Siege Tank";
+			if (!u) { check(false, "a " + name + " to look at"); continue; }
+			Camera c; c.x = u->sprite->position.x; c.y = u->sprite->position.y + 120; c.heading = 270; c.pitch = 0;
+			struct Box { bool ok; double cx, w, y0, y1; };
+			auto boxes = [&](int dir, Box& body, Box& top) {
+				g.fn().set_unit_heading(u, g.fn().direction_from_index(dir));
+				if (u->subunit) g.fn().set_unit_heading(u->subunit, g.fn().direction_from_index(dir));
+				Renderer m(g.st(), g.fn(), assets, W, H); m.update_units();
+				double sx, sy, dep; m.project(c, u->sprite->position.x, u->sprite->position.y, 0, sx, sy, dep);
+				int x0, y0, x1, y1;
+				body.ok = m.billboard(c, u, x0, y0, x1, y1); body.cx = (x0 + x1) / 2.0 - sx; body.w = x1 - x0; body.y0 = y0; body.y1 = y1;
+				top.ok = m.turret_billboard(c, u, x0, y0, x1, y1); top.cx = (x0 + x1) / 2.0 - sx; top.w = x1 - x0; top.y0 = y0; top.y1 = y1;
+			};
+			Box be, te, bw, tw; boxes(64, be, te); boxes(192, bw, tw);
+			auto mirrored = [](const Box& a, const Box& b) { return a.ok && b.ok && std::abs(a.cx + b.cx) <= 1.5 && std::abs(a.w - b.w) <= 1 && a.y0 == b.y0 && a.y1 == b.y1; };
+			check(mirrored(be, bw), bwgame::format("a %s facing west is drawn as the mirror image of one facing east (centre %+.1f vs %+.1f px)", name.c_str(), be.cx, bw.cx));
+			if (u->subunit) check(mirrored(te, tw), bwgame::format("and so is its turret, over the back of the hull (centre %+.1f vs %+.1f px)", te.cx, tw.cx));
+			g.fn().kill_unit(u);
+		}
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "FOGTEST FAILED" : "FOGTEST PASSED") << "\n";
 	return failures ? 1 : 0;
