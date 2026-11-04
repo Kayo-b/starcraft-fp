@@ -378,9 +378,13 @@ The working plan, with milestones and their status, is [`docs/PLAN.md`](docs/PLA
   `tools/sprite3d/anim_tidy.py`:
   - **Zergling:** no fragments under its body or tail.
   - **Firebat:** no red specks in its visor.
-  - **Tank hull:** no drips under its treads.
+  - **Tank hull:** its treads reach down solid, front and back (`--treads`; `eyelevel-versions/tidy-v2`).
 
   The repaint is kept (`eyelevel-versions/tidy-v1`).
+  To edit a unit's eye-level frames by hand: `tools/sprite3d/anim_frames.py export ANIM DIR` writes every frame as a
+  PNG. There is one folder per direction, the poses in order, and the player-colour mask in a `team/` folder beside
+  each. `import DIR NEW.anim` puts them back; frames left alone stay byte for byte. The Zergling and the Firebat are
+  exported in `starcraft-data/eyelevel-edit/` (each with a README.txt and an index sheet).
   `fp_view --spawn TYPE,X,Y[,HEADING[,OWNER]]` (repeatable) places units for test views.
 - Turrets (the Siege Tank's, the Goliath's) are units of their own in OpenBW, drawn on their hull: the turret picture's box
   centre on the hull's box centre plus the turret offset OpenBW gives (the hull frame's turret point), turning on its own.

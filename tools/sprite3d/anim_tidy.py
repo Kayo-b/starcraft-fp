@@ -9,10 +9,12 @@ under its tail, the Firebat's visor with "red pixel fragments"):
 - a frame keeps as many pieces (30 px or more) as its original has, its largest, and no specks; directional frames
   without a mask (groups redrawn by their own depth before masks were kept) get only this rule;
 - gaps narrower than 3 px and holes up to --hole px are closed where the render was unsure, in the nearest colour;
-- --visor (the Firebat): red pixels inside the green visor take the mean of the visor's pixels around them.
+- --visor (the Firebat): red pixels inside the green visor take the mean of the visor's pixels around them;
+- --treads N (the Siege Tank hull, with --no-slivers: the drips are where its tread fronts end): notches in the bottom
+  outline narrower than N px closed, in the directions --tread-dirs (the tread fronts toward or away from the viewer).
 Deaths (frames after the directional groups) are copied.
 
-    anim_tidy.py ORIGINAL.anim EYE.anim MASKS.npz OUT_DIR [--visor] [--hole N]
+    anim_tidy.py ORIGINAL.anim EYE.anim MASKS.npz OUT_DIR [--visor] [--hole N] [--no-slivers] [--treads N]
 Writes OUT_DIR/main_NNN.anim (the eye-level file's name) and OUT_DIR/log.txt. Run with the venv python."""
 import argparse
 import os
@@ -87,6 +89,44 @@ def pieces(mask, speck=30):
     return int((ndimage.sum_labels(mask, lab, range(1, n + 1)) >= speck).sum()) if n else 0
 
 
+def treads(rgba, tc, n=9):
+    """The Siege Tank's tread fronts (the user, 2026-11-04: "missing pixels on the front and back ... in the treadmill
+    lower part"): the carving thins them into drips. In the lower half of the frame, notches in the bottom outline
+    narrower than n px are closed down to the drips beside them (a grey closing of each column's lowest drawn row), in
+    the colour and mask of the nearest drawn pixel above. Wider gaps (under the hull, between the treads) stay.
+    Returns rgba, team mask and the pixels added."""
+    m = rgba[..., 3] >= 128
+    H, W = m.shape
+    has = m.any(0)
+    if not has.any():
+        return rgba, tc, np.zeros_like(m)
+    bottom = np.where(has, H - 1 - np.argmax(m[::-1], 0), -1)
+    env = np.where(has, np.maximum(ndimage.grey_closing(bottom, size=n), bottom), -1)
+    add = np.zeros_like(m)
+    top = np.argmax(m, 0)
+    for x in np.flatnonzero(has):
+        add[top[x]:env[x] + 1, x] = True
+    add &= ~m
+    rows = np.flatnonzero(m.any(1))
+    add[:(rows.min() + rows.max()) // 2] = False
+    rgba, tc = rgba.copy(), tc.copy()
+    if add.any():
+        _, (iy, ix) = ndimage.distance_transform_edt(~m, return_indices=True)
+        rgba[add] = rgba[iy[add], ix[add]]
+        rgba[add, 3] = 255
+        tc[add] = tc[iy[add], ix[add]]
+    return rgba, tc, add
+
+
+def dir_set(spec):
+    """'0-3,13-16' -> {0, 1, 2, 3, 13, 14, 15, 16}"""
+    out = set()
+    for part in filter(None, spec.split(',')):
+        lo, _, hi = part.partition('-')
+        out.update(range(int(lo), int(hi or lo) + 1))
+    return out
+
+
 def tidy(rgba, tc, unsure, parts, hole=40, speck=30):
     """One frame's tile: rgba, team mask, the pixels dropped and the pixels added. parts: how many pieces of `speck` px
     or more the original frame has; the frame keeps that many of its largest (at least one) and no specks."""
@@ -138,6 +178,9 @@ if __name__ == '__main__':
     ap.add_argument('out')
     ap.add_argument('--visor', action='store_true', help="refill red pixels inside the green visor (the Firebat)")
     ap.add_argument('--hole', type=int, default=40, help='unsure holes up to this many px are closed')
+    ap.add_argument('--no-slivers', action='store_true', help='the piece rule only: no unsure slivers dropped or gaps closed')
+    ap.add_argument('--treads', type=int, default=0, help="bottom-outline notches narrower than this closed (the Siege Tank: 9)")
+    ap.add_argument('--tread-dirs', default='0-3,13-16', help='directions --treads applies to (the tread fronts face the viewer)')
     o = ap.parse_args()
     orig, e, M = Anim(o.original), Anim(o.eye), np.load(o.masks)
     os.makedirs(o.out, exist_ok=True)
@@ -148,16 +191,22 @@ if __name__ == '__main__':
     ndir = len(e.frames) // 17 * 17
     tcl = 'teamcolor' in e.layers
     placed, touched, changed, hulls = [], set(), {}, {}
-    drop_n = add_n = visor_n = cleaned = nomask = 0
+    drop_n = add_n = visor_n = cleaned = nomask = tread_n = 0
+    tdirs = dir_set(o.tread_dirs)
     for i in range(len(e.frames)):
         x, y, xo, yo, w, h = e.frames[i]
         rgba = e.frame(i, 'diffuse', boxed=False)
         tc = e.frame(i, 'teamcolor', boxed=False)[..., 0] if tcl else np.zeros((h, w), np.uint8)
         key = 'f%d' % i
         if i < ndir:  # directional: unsure slivers and gaps where there is a mask, the piece rule everywhere
-            unsure = M[key] if key in M.files and M[key].shape == (h, w) else np.zeros((h, w), bool)
+            unsure = M[key] if key in M.files and M[key].shape == (h, w) and not o.no_slivers else np.zeros((h, w), bool)
+            tread_add = np.zeros((h, w), bool)
+            if o.treads and i % 17 in tdirs:  # before the piece rule: the drips it closes down to count
+                rgba, tc, tread_add = treads(rgba, tc, o.treads)
+                tread_n += int(tread_add.sum())
             nomask += not unsure.any()
             rgba, tc, dropped, add = tidy(rgba, tc, unsure, pieces(orig.frame(i, 'diffuse')[..., 3] >= 128), o.hole)
+            add |= tread_add & ~dropped
             nv = 0
             if o.visor:
                 rgba, nv, hulls[i] = refill_visor(rgba)
@@ -198,6 +247,7 @@ if __name__ == '__main__':
     ps = [kept(i) for i in range(0, len(e.frames), max(1, len(e.frames) // 40))]
     log('%s: %d frames, %d cleaned (%d without a mask: pieces only; %d changed): %d px dropped, %d px added%s; box %dx%d (was %dx%d)'
         % (os.path.basename(o.eye), len(e.frames), cleaned, nomask, len(touched), drop_n, add_n,
-           ', %d visor px refilled' % visor_n if o.visor else '', back.box_w, back.box_h, e.box_w, e.box_h))
+           (', %d visor px refilled' % visor_n if o.visor else '') + (', %d tread px filled' % tread_n if o.treads else ''),
+           back.box_w, back.box_h, e.box_w, e.box_h))
     log('pixels left alone, re-encoded: PSNR %.1f dB median, %.1f dB lowest (%d frames sampled)'
         % (float(np.median(ps)), float(min(ps)), len(ps)))
