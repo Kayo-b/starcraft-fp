@@ -151,7 +151,9 @@ change. Done rows are in number order; the `todo` rows follow in the order they 
 | 7.9 | `eyelevel-dragoon-turning` | a Dragoon that faces where it walks: StarCraft draws each of its poses with the body facing the camera (three leg pictures: away, sideways, toward), so in first person it sidesteps. The SC Evo mod's Dragoon posed through its own Stand, Walk and Attack at the animation script's poses, drawn at eye level in the 17 directions, recoloured to the Remastered palette (as the buildings), as the game's eye-level Dragoon file; `m3_pose.py` learns to sample an animation over time (`model_anim.py`, `turn_check.py`) | `done` |
 | 7.10 | `ai-races` | the skirmish AI opponent in each race (`--enemy`): a Protoss and a Zerg build script for its director and squads; found and fixed: gas for research, Drones kept out of squads | `done` |
 | 8 | `trigger-engine-full` | Use Map Settings compatibility: every condition but Mission Briefing (the most / least / score family), Set Score, Modify Unit Hangar Count, Pause and Unpause Game accepted; six parity maps; Set Doodad State stays unsupported (OpenBW runs no traps or doors) | `done` |
-| 9 | `campaign-ai`, `campaign-mode` | `aiscript.bin` interpreter; the original campaigns in first person | `todo` |
+| 9.1 | `trigger-ai-scripts` | the AI scripts maps run from triggers (`aiscript.bin` has 293 scripts; about 30 are trigger utilities: Suic, SuiR, Rscu, MvTe, EnBk, EnTr, ExTr, StPt, JYDg, NuHe, HaHe, DWHe, ReHe, Enmy, Ally, ...), each as orders to the units at the location; parity maps for their 1.16.1 behaviour | `todo` |
+| 9.2 | `campaign-ai` | the `aiscript.bin` interpreter for the campaign and melee scripts (town building, training, attack waves, expansions), driving the production director and squads | `todo` |
+| 9.3 | `campaign-mode` | the original campaigns in first person: their maps from the install, the hero per mission, progression | `todo` |
 
 Phase 1 leftovers (M3.6, M4, M5, M6) stay their own changes, taken when something needs them (M8's hit feedback likely
 needs M4's projectiles). M10 (the wave mode's game loop) was dropped in `fp-feel`.
