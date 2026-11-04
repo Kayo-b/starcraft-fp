@@ -341,9 +341,10 @@ sprites, reshaped for the eye-level view, with GazPrash's 2d-to-3d-voxelizer.
     Lurker's shell opens 500-900 px holes in groups 9-21, past `clean`'s 400. Added pixels take the nearest colour and
     join the unsure mask for the repaint.
     The Dragoon (2026-11-04; the user: "some pixel fragments on its borders and the spinning part in the bottom is
-    detached from the main dragoon body"). The loose part is the rear feet: the body hid their legs from the original
-    camera, and lowered to eye level the feet move down, away from it (0.52 loose pieces a frame, 5.2 specks, 394
-    bright player-coloured outline pixels). Every relief frame now warps only the pixels the game draws (alpha >= 128;
+    detached from the main dragoon body"). The loose parts are the core that hangs under the body on a rod (it spins
+    in the attack) and, in the walk, the rear feet: the body hid where they join it from the original camera, and
+    lowered to eye level they move down, away from it (0.52 loose pieces a frame, 5.2 specks, 394 bright
+    player-coloured outline pixels). Every relief frame now warps only the pixels the game draws (alpha >= 128;
     the see-through rim, blended in, made the stray outline pixels), and the team mask loses its outermost ring
     (`rim_team`: Remastered's mask is high on it and 0 two pixels in, a red outline once drawn opaque; a rim pixel
     keeps at most the mask within 2 px inside, so the plate's flanges stay red). `--relief-smooth` drops slivers
@@ -352,6 +353,11 @@ sprites, reshaped for the eye-level view, with GazPrash's 2d-to-3d-voxelizer.
     7 px so it is not a comb). Unlike `tidy` it keeps the piece. Result: 0 loose pieces, 0 specks, 68 outline pixels
     (the original: 456). `relief_check.py ORIGINAL EYE` measures the three and fails on a loose piece or speck the
     original lacks. The two options are on for the Dragoon only; the other relief units keep their files until rebuilt.
+    Then drawn level (`--elev 0`, 2026-11-04; the user, at 5 degrees: "still has a slight inclination as if it was
+    being seen from above"): the tops of the plate and shoulders all but go. The depth scale stays -1.30, the
+    Zealot's (fitted on its voxel models, drawn from the same 36-degree tilt; the Dragoon has none of its own): at
+    -1.67 (the buildings' scale) and -2.1 the body squashes into a band. Drawn level, a 39 px sliver beside the core
+    (frame 170) could not be joined; `bridge` now drops pieces it cannot join under 80 px (`BRIDGE_DROP`).
   - Calibrated tilts: Marine 31, Medic 41, Hydralisk 42, Lurker 42 (poor fit), Firebat 44, turret 44.5, tank 45,
     Overlord 46, Vulture 46 (poor), Drone 47, SCV 49, Zergling 38.5.
   - Memory: the Siege Tank's grid bounds are 306 x 306 x 633 (59M voxels, 5 GB a pose; three in parallel ran the

@@ -21,10 +21,11 @@ STRETCH = 2  # a source pixel pair drawn over more rows than this is a stretched
 TIDY = False  # frames in one piece in the original stay in one piece, without drips or notches (tidy(); the Lurker)
 HOLE = 1500   # tidy() fills holes up to this many px (the hollow under the Lurker's shell; clean() stops at 400)
 SMOOTH = False  # slivers thinner than 3 px dropped from the outline (smooth(); the Dragoon)
-BRIDGES = False  # pieces the warp cut off joined back (bridge(); the Dragoon's rear feet)
-BRIDGE = 48   # bridge() fills gaps up to this many rows (the Dragoon's rear legs open 10-30)
+BRIDGES = False  # pieces the warp cut off joined back (bridge(); what hangs under the Dragoon, its rear feet)
+BRIDGE = 48   # bridge() fills gaps up to this many rows (under the Dragoon's body they open 10-30)
 BRIDGE_SPAN = 7     # ... and across between bridged columns up to this many px
 BRIDGE_SHADE = 0.45  # ... in the farther side's colour times this (0.6 left a silver highlight a pale pole)
+BRIDGE_DROP = 80    # ... and pieces it cannot join that are smaller than this dropped
 
 
 def warp(rgba, tc, D, mask, tilt=31.0, elev=5.0, k=-1.31):
@@ -78,12 +79,13 @@ def warp(rgba, tc, D, mask, tilt=31.0, elev=5.0, k=-1.31):
 def bridge(rgba, tc, unsure, gaps, src):
     """Close the gaps that cut a part off (after clean(), so specks neither count as pieces nor link them): where two
     pixels next to each other in a column of the original drew apart (a step in depth, not joined), the rows left empty
-    between them are filled when one side is the frame's main piece and the other a piece apart from it (the Dragoon's
-    rear feet: the body hid their legs from the original camera, so they would float). The fill is the hidden surface
-    behind the step: the farther pixel's colour, darkened by BRIDGE_SHADE (it lies in the shade of what hid it), without
-    player colour, at most BRIDGE rows; columns that only some steps reach are filled across (BRIDGE_SPAN px), so it is
-    one piece and not a comb. It joins the unsure mask. Repeated while it joins something, so a piece reached only
-    through another one is joined too."""
+    between them are filled when one side is the frame's main piece and the other a piece apart from it (the part that
+    hangs under the Dragoon's body and its rear feet: the body hid where they join it from the original camera, so they
+    would float). The fill is the hidden surface behind the step: the farther pixel's colour, darkened by BRIDGE_SHADE
+    (it lies in the shade of what hid it), without player colour, at most BRIDGE rows; columns that only some steps
+    reach are filled across (BRIDGE_SPAN px), so it is one piece and not a comb. It joins the unsure mask. Repeated
+    while it joins something, so a piece reached only through another one is joined too. A piece still apart and
+    smaller than BRIDGE_DROP px is dropped (a sliver beside the Dragoon's core, drawn level)."""
     rgba, tc, unsure = rgba.copy(), tc.copy(), unsure.copy()
     H = rgba.shape[0]
     for _ in range(4):
@@ -111,6 +113,11 @@ def bridge(rgba, tc, unsure, gaps, src):
         c = col[iy, ix]
         rgba[fill, :3] = np.clip(c[fill, :3] * BRIDGE_SHADE, 0, 255); rgba[fill, 3] = 255
         tc[fill] = 0; unsure |= fill
+    lab, n = ndimage.label(rgba[..., 3] > 0, np.ones((3, 3)))
+    if n > 1:
+        sizes = ndimage.sum_labels(np.ones_like(lab), lab, range(1, n + 1))
+        small = np.isin(lab, 1 + np.flatnonzero(sizes < BRIDGE_DROP)) & (lab != 1 + int(np.argmax(sizes)))
+        rgba[small] = 0; tc[small] = 0; unsure &= ~small
     return rgba, tc, unsure
 
 
