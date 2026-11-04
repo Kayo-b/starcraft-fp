@@ -233,12 +233,20 @@ public:
 	bool order_as(int p, Orders o, xy pos, unit_t* target) { if (p == owner_) return order(o, pos, target); return !net_ && act_->action_order(p, fn().get_order_type(o), pos, target, nullptr, false); }
 	bool smart_as(int p, xy pos, unit_t* target) { if (p == owner_) return smart_order(pos, target); return !net_ && act_->action_default_order(p, pos, target, nullptr, false); }
 	bool hold_as(int p) { if (p == owner_) return hold(); return !net_ && act_->action_hold_position(p, false); }
+	bool morph_as(int p, UnitTypes t) { if (p == owner_) return morph(t); return !net_ && act_->action_morph(p, fn().get_unit_type(t)); }
+	bool morph_building_as(int p, UnitTypes t) { if (p == owner_) return morph_building(t); return !net_ && act_->action_morph_building(p, fn().get_unit_type(t)); }
+	bool train_fighter_as(int p) { if (p == owner_) return train_fighter(); return !net_ && act_->action_train_fighter(p); }
 	std::vector<unit_t*> selection_of(int p) { if (p == owner_) return selection(); std::vector<unit_t*> r; for (unit_t* u : act_->selected_units(p)) r.push_back(u); return r; }
 	int supply_used(int p) { return st().supply_used[p][(int)st().players[p].race].integer_part(); }
 	int supply_available(int p) { return st().supply_available[p][(int)st().players[p].race].integer_part(); }
 	bool train(UnitTypes t) { ActionWriter w; w.u8(31).u16((int)t); return command(w); }
 	bool build(Orders o, UnitTypes t, xy_t<size_t> tile) { ActionWriter w; w.u8(12).u8((int)o).u16((int)tile.x).u16((int)tile.y).u16((int)t); return command(w); }
 	bool research(TechTypes t) { ActionWriter w; w.u8(48).u8((int)t); return command(w); }   // at the selected building
+	// Zerg: the selected larvae (or a Hydralisk, a Mutalisk) morph into t; the selected building morphs into t (Lair, Hive,
+	// Greater Spire, Sunken or Spore Colony). The selected Carrier or Reaver builds an Interceptor or Scarab.
+	bool morph(UnitTypes t) { ActionWriter w; w.u8(35).u16((int)t); return command(w); }
+	bool morph_building(UnitTypes t) { ActionWriter w; w.u8(53).u16((int)t); return command(w); }
+	bool train_fighter() { ActionWriter w; w.u8(39); return command(w); }
 	bool upgrade(UpgradeTypes t) { ActionWriter w; w.u8(50).u8((int)t); return command(w); } // at the selected building
 
 	// The human player's selection. Two-player game: what this player last selected, until that command has been applied.

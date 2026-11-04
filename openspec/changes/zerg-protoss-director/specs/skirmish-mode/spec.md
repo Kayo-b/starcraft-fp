@@ -13,5 +13,5 @@ and the FPS controls apply. Melee rules decide the end. Verified by the skirmish
 
 #### Scenario: A Zerg skirmish
 - **WHEN** a skirmish starts with `--race zerg`
-- **THEN** the player has a Hatchery, Drones and the Hunter Killer, and the director's first Overlord or Spawning Pool
-  goes up
+- **THEN** the player has a Hatchery, Drones and the Hunter Killer, the director and squads run, Produce lists the
+  Zergling first, and Build places a Sunken Colony on creep

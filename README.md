@@ -117,9 +117,9 @@ shots, not to the map's other units of its type. The fog of war is on.
   `Maps/fp-parity/`. `fp_trigtest` plays them headless (all
   Victory); playing them in the real game is by hand, see [`docs/PARITY.md`](docs/PARITY.md). They hold Blizzard terrain: local only.
 
-### Production director (`--director`, `--produce LIST`; Terran)
-You say what you want and how many; the director builds whatever that needs (`src/fp_director.h`, the Terran tech table in
-`src/fp_techtree.h`, checked against OpenBW's own rules by `fp_dirtest`). `--produce "siege_tank:4,marine:12:maintain,stim_packs"`
+### Production director (`--director`, `--produce LIST`; every race)
+You say what you want and how many; the director builds whatever that needs (`src/fp_director.h`, your race's tech table in
+`src/fp_techtree.h`, each checked against OpenBW's own rules by `fp_dirtest`). `--produce "siege_tank:4,marine:12:maintain,stim_packs"`
 fills its list (names as in `fp_techtree.h`: units, buildings, research, upgrades with the level as the count). A batch entry leaves the
 list once that many have started; a maintain entry replaces losses. List order is funding priority: an entry that could produce but lacks
 the money holds back the ones below it. The director builds the tech path (producer, required buildings, the add-on on its building, a
@@ -128,27 +128,34 @@ adds production buildings (up to three of a kind) when money piles up, trains SC
 staffs Refineries, keeps supply ahead, and expands on order (the HUD prompts it once the main base's minerals are 75% gone). It acts only
 through your own commands, so it works in a multiplayer game too, and puts your selection back after acting. The panel at the top right
 lists the entries and what each is doing. In the sandbox: `./run.sh --game "(2)Bottleneck" --produce siege_tank:2,siege_mode`.
+Each race plays its own way. Protoss: Probes warp buildings in where a Pylon powers them (a Pylon first, another when there is no
+powered room), Pylons for supply, Carriers and Reavers kept armed with Interceptors and Scarabs. Zerg: a Drone becomes the building
+(on creep), larvae morph into units (shared with the Drones while the list waits for them), Overlords for supply, another Hatchery
+when the larvae cannot keep up, Lair, Hive and Greater Spire morphed from their buildings, Lurkers from Hydralisks (Lurker Aspect first),
+Guardians and Devourers from Mutalisks. Archons and Dark Archons (two units merging) are not offered.
+`./run.sh --game "(2)Bottleneck" --race zerg --produce lurker`.
 
 ### Skirmish, squads and the command menu (`--game MAP --skirmish`)
-Your hero next to a melee base (Command Center, four SCVs), with the production director running for you, as in a multiplayer game,
-against the AI (`src/fp_ai.h`, Terran): its own director and squads, a build that grows in steps (Marines; at 3 minutes an Academy, Stim
+Your hero next to a melee base (a town hall and four workers of your race, `--race R`), with the production director running for you,
+as in a multiplayer game, against the AI (`src/fp_ai.h`, Terran whatever your race): its own director and squads, a build that grows in steps (Marines; at 3 minutes an Academy, Stim
 Packs, Medics and Firebats; at 7 Siege Tanks and Siege Mode; at 9 upgrades), attack waves on your base once its Alpha squad is big enough,
 and its hero going with them. `--ai easy|normal|hard`: the first wave no earlier than 8 / 6 / 4 minutes, then every 4 / 3 / 2, of 6 / 8 / 12
 units. You play the hero and command through the **command menu** (below):
 - **Squads**: Escort (follows you), Alpha and Bravo (attack here, move here, hold, follow me, defend the base; Bravo starts defending the
   base), and "new units join ..." for each. Units made for the list join the squad that was chosen; other combat units join Bravo. Orders
   go out as your own commands, to every member in selections of up to 12.
-- **Produce**: every Terran unit, then how many (1-9, 0 for 10; Shift with the number keeps that many: "maintain"), or "remove the last
-  entry". **Research** and **Upgrades**: every research, and the next level of every upgrade (one researched or listed, or an upgrade's
-  last level, is grey and refused). **Build**: Bunker or Missile Turret: its footprint follows the crosshair (green: it can go there), LMB
-  places it (the director builds what it needs first, then an SCV builds it there), RMB cancels. **Expand**: the director takes the
-  nearest free base.
+- **Produce**: every combat unit of your race, then how many (1-9, 0 for 10; Shift with the number keeps that many: "maintain"), or
+  "remove the last entry". **Research** and **Upgrades**: every research of your race, and the next level of every upgrade (one
+  researched or listed, or an upgrade's last level, is grey and refused). **Build**: your race's defences (Bunker or Missile Turret;
+  Photon Cannon or Shield Battery, which get a Pylon beside them if the spot is unpowered; Sunken or Spore Colony, a Creep Colony on
+  creep that then morphs): its footprint follows the crosshair (green: it can go there), LMB places it (the director builds what it
+  needs first, then a worker builds it there), RMB cancels. **Expand**: the director takes the nearest free base with your town hall.
 
 ### The command menu (C)
 **C** opens it beside the minimap; the mouse keeps aiming and LMB keeps firing while it is open, and a walk key you already hold keeps
 walking. The first page is numbered: 1 Produce, 2 Research, 3 Upgrades, 4 Squads, 5 Build, 6 Expand (and 7 Support when the game has
 support calls); in a mission it is the support calls themselves (1 scan, 2 drop, 3 airstrike). The pages below are lettered (A Marine,
-B Firebat, ...). Each entry shows its key, the game's own command icon (yellow: can be done; grey: not now), its name and its cost or
+B Firebat, ...; A Zealot or A Zergling for the other races). Each entry shows its key, the game's own command icon (yellow: can be done; grey: not now), its name and its cost or
 charges. An order aimed at a spot (attack here, move here, a support call) goes where the crosshair is when you press its key; aimed off
 the floor it is refused and the menu stays open. Backspace or RMB goes back a page (or out of "how many"), Esc closes it, and so does C on
 the first page. Examples: C 1 A 6 = six Marines; C 1 C Shift+4 = keep four Medics; C 4 B A = Alpha attacks at the crosshair; C 5 A =
@@ -167,8 +174,7 @@ picks the latency from it (localhost and LAN: 2 frames, 83 ms; a 100 ms round tr
     ./run.sh --join 192.168.1.20      # on the other computer: the same map file, --fire-rate/--range/--speed/--fps-move-shoot
 
 - **Commanding** (on by default; `--no-director` turns it off): each player has the production director, the three squads and the
-  command menu (C), as in a skirmish. The director is Terran only: Terran is the default race, and a player of another race plays
-  without it (their base is theirs to command from above, F).
+  command menu (C), as in a skirmish, in their own race (Terran is the default; `--race protoss|zerg`).
 - **Hero view** (the start): the FPS controls (WASD order-driven movement, hold LMB to fire, RMB move/attack at the crosshair).
   A dead hero comes back at its start location after 10 s. The top line counts hero kills : deaths.
 - **Free movement** (`--fps-move-shoot`, both players): walk and shoot at once. Walking input and shots are commands like any other,
@@ -294,8 +300,9 @@ free movement, plus a single-player FPS game, each frame's state as recorded; bu
 built over the map load raw and as .scm, mission setup, the hero, per-hero tuning, unsupported triggers, all parity maps Victory, enemy behaviour (an allied player's squad leaving the hero alone, a cloaked hero unseen and unheard), the squad missions played
 through for each race (the squad following, holding, attacking; the race's scan and airstrike units; the waves; Victory; the hero's death), determinism),
 `fp_aitest` (the skirmish AI: its build by 10 minutes, a wave at your base, your selection untouched, two runs equal, difficulty),
-`fp_dirtest` (the tech table against OpenBW, the economy, a tech path from a bare base, placement, list order, maintain, expansion, the
-selection put back; the command menu's keys and counts; the command icons decoded, malformed files refused), `fp_assettest` (PNG/OGG decode vs independent values, mixer).
+`fp_dirtest` (each race's tech table against OpenBW, the economy, a tech path from a bare base, placement, list order, maintain, expansion,
+the selection put back; Protoss and Zerg: the economy, Dragoons and Singularity Charge, a Lurker, Zerglings from larvae, a Carrier and a
+Reaver armed, a Photon Cannon and a Sunken Colony placed by hand, a Zerg expansion; the command menu's keys and counts; the command icons decoded, malformed files refused), `fp_assettest` (PNG/OGG decode vs independent values, mixer).
 Play tests: `tools/playtests.sh` runs every window self-test below, single player and multiplayer (a host and a joiner on
 localhost, then the host's recording watched), one line each and a summary; `tools/playtests.sh NAME` runs the ones whose
 name contains NAME; the logs go to `out/playtests/`.
@@ -310,7 +317,8 @@ demo mission: hero, message, objectives, timer, UNDETECTED/DETECTED, O, G, a sca
 squad: the race's calls on the menu, the squad's page (4), Move here at the crosshair, Follow me, G (Raynor's stim without
 research, the Hunter Killer's burrow and back up, Fenix's shields), Victory; on `fp outpost raid.scm` it plays the Ghost: G cloaks, Z scopes (the view zooms), one scoped shot takes 30 of a Marine's 40 HP, Z and G again; `--game MAP --skirmish --selftest-input` plays the command menu
 through every page (the mouse aiming while it is open, Marines x6 for Alpha, keep four Medics, research and upgrades refused or levelled,
-Alpha's attack aimed at the pick, Esc, a Bunker placed, Expand) and checks the AI; `--watch FILE --selftest-input` plays one: the views switch, it plays to its end, every frame as recorded.
+Alpha's attack aimed at the pick, Esc, a Bunker placed, Expand) and checks the AI, and with `--race protoss` or `--race zerg` the same
+with that race's entries (Zealots or Zerglings, its research and upgrades, a Photon Cannon or a Sunken Colony placed); `--watch FILE --selftest-input` plays one: the views switch, it plays to its end, every frame as recorded.
 Each self-test also goes into the top-down view: in a replay V, scrolling, the wheel, a click following a unit and the minimap; in
 the sandbox a click selecting the Command Center, a box selecting SCVs and RMB sending them; with a hero V (or F in multiplayer) to
 command from above (multiplayer: the other base in the fog shows nothing there either) and back; a recording seen from above.

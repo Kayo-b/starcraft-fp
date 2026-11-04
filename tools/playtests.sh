@@ -5,8 +5,9 @@
 #   tools/playtests.sh            all of them
 #   tools/playtests.sh mission    only the ones whose name contains "mission"
 #
-# Single player: replay, sandbox, fps (free movement), fps-order (order mode), inspect, director (--produce), skirmish,
-# and the bundled missions that have a scripted self-test (build/missions writes them into out/missions first).
+# Single player: replay, sandbox, fps (free movement), fps-order (order mode), inspect, director (--produce), skirmish
+# (Terran, Protoss, Zerg), and the bundled missions that have a scripted self-test (build/missions writes them into
+# out/missions first).
 # Multiplayer: a host and a joiner on localhost play the multiplayer plan together, then the host's recording is
 # watched (--watch). Uses run.sh, so DATA_DIR, MAPS_DIR, WEAPONS_DIR, MODELS_DIR and the rest apply as there.
 set -uo pipefail
@@ -35,6 +36,8 @@ run fps-order --fps --fps-order-move
 run inspect --inspect
 run director --game "(2)Bottleneck" --produce marine:2
 run skirmish --game "(2)Bottleneck" --skirmish
+run skirmish-protoss --game "(2)Bottleneck" --skirmish --race protoss
+run skirmish-zerg --game "(2)Bottleneck" --skirmish --race zerg
 run mission-demo --game "out/missions/fp demo mission.scm" --mission
 run mission-ghost --game "out/missions/fp outpost raid.scm" --mission
 run mission-raynor --game "out/missions/fp raynor's raiders.scm" --mission
