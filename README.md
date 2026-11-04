@@ -353,9 +353,13 @@ The working plan, with milestones and their status, is [`docs/PLAN.md`](docs/PLA
   above, is the truer picture. `run.sh` adds `EYELEVEL_DIR` (default `../starcraft-data/eyelevel`) when it exists,
   `NO_EYELEVEL=1` turns it off, L toggles it while playing. Derived from Blizzard data: never committed. So far: Marine, SCV, Firebat, Medic,
   Siege Tank (hull and turret), Vulture, Zergling, Overlord, Drone, Hydralisk, Lurker, Probe, Zealot, Dragoon.
-  The Dragoon's frames are each redrawn by their own depth and seen level (0 degrees, not 5); what hangs under its body
-  and its rear feet are joined back to it, and its outline has no player-coloured rim (`tools/sprite3d/relief_check.py
-  ORIGINAL EYE` checks a file).
+  The Dragoon's art does not turn (StarCraft draws its body facing the camera in every direction), so its eye-level file
+  is drawn from the SC Evo mod's Dragoon instead (`tools/sprite3d/model_anim.py`): posed by its own Stand, Walk and
+  Attack at the animation script's poses, seen level in the 17 directions with its body turned to each, recoloured to
+  the Remastered palette and lit as the game lights its models, with the original's attack glow. It walks past you
+  side-on. `tools/sprite3d/turn_check.py ORIGINAL EYE` checks that a file turns, `relief_check.py ORIGINAL EYE` that it
+  has no loose pieces, specks or player-coloured rim. Earlier versions (redrawn by their own depth) are kept in
+  `starcraft-data/eyelevel-versions/`.
   `fp_view --spawn TYPE,X,Y[,HEADING[,OWNER]]` (repeatable) places units for test views.
 - Turrets (the Siege Tank's, the Goliath's) are units of their own in OpenBW, drawn on their hull: the turret picture's box
   centre on the hull's box centre plus the turret offset OpenBW gives (the hull frame's turret point), turning on its own.

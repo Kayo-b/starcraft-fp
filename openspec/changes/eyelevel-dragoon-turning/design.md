@@ -83,6 +83,11 @@
 9. **Deaths and placement.** Death frames are copied, as `eyelevel_anim.py` does now. The box grows evenly if the
    turned model needs room.
 
+10. **The turn check (found while building).** It compares symmetry only in poses whose front view is symmetric
+    (0.8 or more). As first written, the side view had to be 0.15 less symmetric than the front in every pose, but a
+    walk's front view is itself lopsided mid-stride (0.54–0.76). The other rule, that a pose's 17 directions are 17
+    different pictures, already fails the original in every group.
+
 ## Risks / Trade-offs
 
 - **Foot sliding.** The mod's walk stride may not match StarCraft's travel per cycle (8 poses at the Dragoon's speed),

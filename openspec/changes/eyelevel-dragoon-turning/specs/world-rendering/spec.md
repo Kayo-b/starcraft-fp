@@ -2,9 +2,9 @@
 
 ### Requirement: The eye-level Dragoon turns to its heading
 The eye-level Dragoon SHALL show its body turned to its heading relative to the viewer, in idle, walk and attack.
-In each pose the 17 directions SHALL be different pictures, and the side view's left-right symmetry SHALL be at least
-0.15 below the front view's (`turn_check.py --margin`). Verified by `tools/sprite3d/turn_check.py ORIGINAL EYE` (the
-original fails it) and `relief_check.py` (local data).
+In each pose the 17 directions SHALL be different pictures; where the front view is symmetric (0.8 or more,
+`--sym`) the side view's symmetry SHALL be at least 0.15 below it (`--margin`). Verified by
+`tools/sprite3d/turn_check.py ORIGINAL EYE` (the original fails it) and `relief_check.py` (local data).
 
 #### Scenario: A Dragoon walking past
 - **WHEN** a Dragoon walks across the hero's view at eye level

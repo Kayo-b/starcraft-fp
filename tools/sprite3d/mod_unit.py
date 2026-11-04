@@ -12,7 +12,6 @@ Writes OUT_DIR/models/gNN.npz for eyelevel_anim.py (run it with --calib TILT,AXI
 OUT_DIR/mod_fit.txt (the transform, the pose picked for each group and its outline IoU).
 Needs build/m3_obj (the rest-pose OBJ: faces). Run with the venv python (numpy, scipy, trimesh)."""
 import os
-import struct
 import subprocess
 import sys
 from multiprocessing import Pool
@@ -21,77 +20,12 @@ from scipy import ndimage
 from anim import Anim
 from views import camera
 import unit_voxel
-from m3_pose import M3, sequences, quat_matrix, skinned
+from m3_pose import M3, sequences, skinned, seq_range, pose_at
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 M3_OBJ = os.path.join(HERE, '..', '..', 'build', 'm3_obj')
 SEQS = ('Stand', 'Walk', 'Attack', 'Stand Ready', 'Attack 01')
 GROW = int(os.environ.get("MOD_GROW", "2"))
-
-
-# ---- the model's animation at any time ----
-
-def seq_range(f, k):
-    _, so, sn, sv = f.ref(f.m + 16)
-    size = 96 if sv == 1 else 92
-    return f.u32(so + k * size + 20), f.u32(so + k * size + 24)
-
-
-def tracks_at(f, seq, t):
-    """animId -> value at time t (ms) of the sequence's tracks: vectors lerped, quaternions nlerped."""
-    m = f.m
-    _, stc_o, _, _ = f.ref(m + 28)
-    _, stg_o, _, _ = f.ref(m + 40)
-    out = {}
-    for c in f.array(stg_o + seq * 24 + 12, 'I').astype(int):
-        co = stc_o + c * 204
-        ids, refs = f.array(co + 20, 'I').astype(int), f.array(co + 32, 'I').astype(int)
-        for aid, r in zip(ids, refs):
-            kind, idx = r >> 16, r & 0xFFFF
-            if aid in out or kind not in (2, 3):
-                continue
-            _, to, tn, _ = f.ref(co + (72 if kind == 2 else 84))
-            if idx >= tn:
-                continue
-            fr, keys = f.ref(to + idx * 32), f.ref(to + idx * 32 + 20)
-            if keys is None:
-                continue
-            n = 3 if kind == 2 else 4
-            vals = f.f32(keys[1], n * keys[2]).reshape(-1, n)
-            times = np.array(struct.unpack_from('<%di' % fr[2], f.d, fr[1])) if fr else np.zeros(1)
-            j = int(np.searchsorted(times, t, side='right')) - 1
-            if j < 0:
-                v = vals[0]
-            elif j >= len(times) - 1:
-                v = vals[min(len(vals) - 1, len(times) - 1)]
-            else:
-                a = (t - times[j]) / max(1, times[j + 1] - times[j])
-                v0, v1 = vals[j], vals[j + 1]
-                if n == 4 and np.dot(v0, v1) < 0:
-                    v1 = -v1
-                v = v0 * (1 - a) + v1 * a
-            out[aid] = v
-    return out
-
-
-def pose_at(f, seq, t):
-    """Absolute bone matrices at time t of a sequence (as m3_pose.pose, with interpolated keys) and inverse rests."""
-    tracks = tracks_at(f, seq, t)
-    _, bo, bn, _ = f.ref(f.m + 80)
-    A = np.zeros((bn, 4, 4))
-    for b in range(bn):
-        o = bo + b * 160
-        parent = f.i16(o + 20)
-        loc = tracks.get(f.u32(o + 28), f.f32(o + 32, 3))
-        rot = tracks.get(f.u32(o + 64), f.f32(o + 68, 4))
-        scl = tracks.get(f.u32(o + 108), f.f32(o + 112, 3))
-        L = np.eye(4)
-        L[:3, :3] = quat_matrix(rot) * scl
-        L[:3, 3] = loc
-        A[b] = A[parent] @ L if 0 <= parent < b else L
-    iref = next(e for e in f.E if e[0] == 'IREF')
-    I = np.array(struct.unpack_from('<%df' % (16 * iref[2]), f.d, iref[1])).reshape(-1, 4, 4).transpose(0, 2, 1)
-    return A, I
 
 
 def faces(obj):
@@ -120,10 +54,11 @@ def place(P, yaw, s, t):
     return (P * s) @ R.T + t
 
 
-def outline_iou(Pw, masks, elev, axis, bw, bh, step=2):
-    """Mean IoU between the 17 silhouettes and the projected points (splatted step x step)."""
+def outline_iou(Pw, masks, elev, axis, bw, bh, step=2, dirs=None):
+    """Mean IoU between the 17 silhouettes (or those of `dirs`, one direction per mask) and the projected points
+    (splatted step x step)."""
     ious = []
-    for d, m in enumerate(masks):
+    for d, m in zip(range(len(masks)) if dirs is None else dirs, masks):
         p = Pw @ camera(elev, d * 360.0 / 32).T
         ui = np.floor(p[:, 0] + bw / 2.0 + axis).astype(int)
         vi = np.floor(p[:, 1] + bh / 2.0).astype(int)
@@ -137,19 +72,20 @@ def outline_iou(Pw, masks, elev, axis, bw, bh, step=2):
     return float(np.mean(ious))
 
 
-def fit(Pm, masks, elev, axis, bw, bh, log):
-    """Turn, size and place of the model (points Pm, model units, z up) so its outline covers the silhouettes.
-    Start: size from heights, place from the hull's box; then coordinate search."""
+def fit(Pm, masks, elev, axis, bw, bh, log, dirs=None, yaws=range(0, 360, 45)):
+    """Turn, size and place of the model (points Pm, model units, z up) so its outline covers the silhouettes (of
+    `dirs`, as outline_iou). Start: size from heights, place from the hull's box, the best of `yaws`; then coordinate
+    search."""
     # the silhouettes' hull, to start from its extent
-    hull_lo, hull_hi = hull_box(masks, elev, axis, bw, bh)
+    hull_lo, hull_hi = hull_box(masks, elev, axis, bw, bh, dirs=dirs)
     h_model = np.ptp(Pm[:, 2])
     s0 = (hull_hi[2] - hull_lo[2]) / max(h_model, 1e-6)
     best = None
-    for yaw in range(0, 360, 45):
+    for yaw in yaws:
         P = place(Pm, yaw, s0, 0)
         t = (hull_lo + hull_hi) / 2 - (P.min(0) + P.max(0)) / 2
         t[2] = hull_lo[2] - P[:, 2].min()
-        v = outline_iou(P + t, masks, elev, axis, bw, bh, 3)
+        v = outline_iou(P + t, masks, elev, axis, bw, bh, 3, dirs)
         if best is None or v > best[0]:
             best = (v, yaw, s0, t)
     v, yaw, s, t = best
@@ -167,7 +103,7 @@ def fit(Pm, masks, elev, axis, bw, bh, log):
                         cand[1] += sign * hh
                     else:
                         cand[2]['xyz'.index(name)] += sign * hh
-                    vc = outline_iou(place(Pm, cand[0], cand[1], cand[2]), masks, elev, axis, bw, bh, 2)
+                    vc = outline_iou(place(Pm, cand[0], cand[1], cand[2]), masks, elev, axis, bw, bh, 2, dirs)
                     if vc > v + 1e-4:
                         v, yaw, s, t = vc, cand[0], cand[1], cand[2]
                     else:
@@ -176,7 +112,7 @@ def fit(Pm, masks, elev, axis, bw, bh, log):
     return yaw, s, t, v
 
 
-def hull_box(masks, elev, axis, bw, bh, s=2.0):
+def hull_box(masks, elev, axis, bw, bh, s=2.0, dirs=None):
     R = max(np.abs(np.nonzero(m)[1] + 0.5 - bw / 2.0 - axis).max() for m in masks) + 2
     rows = np.concatenate([np.nonzero(m)[0] for m in masks])
     se, ce = np.sin(np.radians(elev)), np.cos(np.radians(elev))
@@ -185,7 +121,7 @@ def hull_box(masks, elev, axis, bw, bh, s=2.0):
     X, Y, Z = np.meshgrid(xs, xs, zs, indexing='ij')
     P = np.stack([X.ravel(), Y.ravel(), Z.ravel()], 1)
     keep = np.ones(len(P), bool)
-    for d, m in enumerate(masks):
+    for d, m in zip(range(len(masks)) if dirs is None else dirs, masks):
         p = P @ camera(elev, d * 360.0 / 32).T
         ui = np.floor(p[:, 0] + bw / 2.0 + axis).astype(int)
         vi = np.floor(p[:, 1] + bh / 2.0).astype(int)
