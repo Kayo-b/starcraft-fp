@@ -378,7 +378,7 @@ The working plan, with milestones and their status, is [`docs/PLAN.md`](docs/PLA
   `tools/sprite3d/anim_tidy.py`:
   - **Zergling:** no fragments under its body or tail.
   - **Firebat:** no red specks in its visor.
-  - **Tank hull:** its treads reach down solid, front and back (`--treads`; `eyelevel-versions/tidy-v2`).
+  - **Tank hull:** its treads reach the ground, front and back (`--treads`; `eyelevel-versions/tidy-v3`).
 
   The repaint is kept (`eyelevel-versions/tidy-v1`).
   To edit a unit's eye-level frames by hand: `tools/sprite3d/anim_frames.py export ANIM DIR` writes every frame as a
