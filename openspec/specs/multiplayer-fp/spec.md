@@ -15,11 +15,11 @@ director and squads exist, a production entry added).
 - **WHEN** two players start a game with only `--host` and `--join`
 - **THEN** each has the director, squads and menu, and their games stay in step
 
-### Requirement: Terran against Terran
-Terran SHALL be the default race. A player of another race SHALL play without the director (it is Terran only), with a
-message saying so; their base is theirs to command from above (F). Verified by the multiplayer self-test (default
-Terran); the other-race message is a play check.
+### Requirement: Any race
+Terran SHALL be the default race. A player of another race (`--race protoss|zerg`) SHALL have the director, squads and
+command menu of that race, and their hero (Fenix, the Hunter Killer). Verified by the multiplayer self-test (default
+Terran) and the Protoss and Zerg skirmish window self-tests; a Protoss or Zerg network game is a play check.
 
 #### Scenario: A Protoss player
 - **WHEN** a player joins with `--race protoss`
-- **THEN** that player has no director and is told the director is Terran only
+- **THEN** that player has the director, squads and menu, and Produce lists the Zealot first
