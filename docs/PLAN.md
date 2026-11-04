@@ -128,7 +128,7 @@ StarCraft in first person, two modes on one engine. Multiplayer: you play the he
 menu (a wheel until the first play check); a production director builds the tech path the requested units need; three fixed squads. Single player:
 spec-ops missions written with StarCraft's own triggers in StarEdit, extended by `fp:` comment directives; the original
 campaigns later. Decisions: `openspec/changes/archive/2026-11-01-baseline-specs/design.md`. Each row is an OpenSpec
-change.
+change. Done rows are in number order; the `todo` rows follow in the order they will be taken.
 
 | # | Change | Delivers | Status |
 |---|--------|----------|--------|
@@ -145,9 +145,10 @@ change.
 | 7.3 | `ghost-spec-ops` | the spec-ops hero is a Ghost: cloak (G, Personnel Cloaking) and a sniper scope (Z); enemies neither see nor hear a cloaked hero; Outpost Raid as the Ghost's mission | `done` |
 | 7.4 | `raynor-squad` | Raynor (the hero Marine) leads a squad of five Marines and a Medic in missions ("FP Squad", the menu's Squad page); Raynor's Raiders | `done` |
 | 7.5 | `zerg-protoss-start` | Zerg and Protoss from their side: support calls by race (Observer/Shuttle/Scouts, Overlord/Overlord/Mutalisks), Zerg burrow, Protoss shields, G and Z in every hero mode, the map's races kept; Fenix's Vanguard and Hunter Killer | `done` |
-| 7.6 | `zerg-protoss-director` | the production director, squads and command menu for Protoss and Zerg (power; larvae and drones), so multiplayer and skirmish play from their side too | `todo` |
 | 7.7 | `eyelevel-relief-edges` | the user's look at the eye-level Dragoon: no stray or player-coloured pixels on its outline, the rear feet joined back to the body (`relief_eye.py`; `relief_check.py`) | `done` |
 | 7.8 | `eyelevel-dragoon-level` | the eye-level Dragoon seen level (drawn from 0 degrees, not 5): the user still saw it from above | `done` |
+| 7.9 | `eyelevel-dragoon-turning` | a Dragoon that faces where it walks: StarCraft draws each of its poses with the body facing the camera (three leg pictures: away, sideways, toward), so in first person it sidesteps. The SC Evo mod's Dragoon posed through its own Stand, Walk and Attack at the animation script's poses, drawn at eye level in the 17 directions, recoloured to the Remastered palette (as the buildings), as the game's eye-level Dragoon file; `m3_pose.py` learns to sample an animation over time | `todo` |
+| 7.6 | `zerg-protoss-director` | the production director, squads and command menu for Protoss and Zerg (power; larvae and drones), so multiplayer and skirmish play from their side too | `todo` |
 | 8 | `trigger-engine-full` | Use Map Settings compatibility | `todo` |
 | 9 | `campaign-ai`, `campaign-mode` | `aiscript.bin` interpreter; the original campaigns in first person | `todo` |
 
