@@ -1,11 +1,12 @@
 // The skirmish's AI opponent (decision G9): a production director and squads for its player, the same ones the player
-// commands with, plus a script: what to build when (steps at minute marks) and attack waves on the player's base. Its hero
-// fights on its own and goes with the waves. It acts only as its own player (Game's *_as commands, applied directly: single
-// player only) and leaves the local player's selection alone.
+// commands with, plus a script in its player's race: what to build when (steps at minute marks) and attack waves on the
+// player's base. Its hero fights on its own and goes with the waves. It acts only as its own player (Game's *_as
+// commands, applied directly: single player only) and leaves the local player's selection alone.
 #pragma once
 #include "fp_director.h"
 #include "fp_fps.h"
 #include "fp_squads.h"
+#include <initializer_list>
 #include <string>
 
 namespace fp {
@@ -50,11 +51,25 @@ private:
 	int step_ = 0, next_wave_ = 0, wave_start_ = 0, wave_size_ = 0, waves_ = 0; bool attacking_ = false;
 
 	int other() { return me_ == g_.owner() ? g_.enemy() : g_.owner(); }
-	// What to build, in steps (the list grows; maintain entries keep the army up).
+	// What to build, in steps by its race (the list grows; maintain entries keep the army up): a basic unit from the start,
+	// a second unit and an upgrade at 3 minutes, a heavier unit for Bravo at 7, upgrades at 9.
 	void script(int now) {
-		const int m = 60 * 24;
+		const int m = 60 * 24, race = dir_.race_kit().race;
+		// each step goes to the top of the list (the basic units kept up below it would take all the money otherwise)
+		auto front = [&](std::initializer_list<const char*> names) { for (const char* n : names) dir_.add_front(n); };
+		if (race == 2) { // Protoss
+			if (step_ == 0) { dir_.add("zealot", lv_.size + 4, true, Squads::kAlpha); ++step_; }
+			if (step_ == 1 && now >= 3 * m) { dir_.add_front("dragoon", 4, true, Squads::kAlpha); front({"singularity_charge"}); ++step_; }
+			if (step_ == 2 && now >= 7 * m) { dir_.add_front("observer", 1, true, Squads::kBravo); dir_.add_front("reaver", 2, true, Squads::kBravo); ++step_; }
+			if (step_ == 3 && now >= 9 * m) { front({"leg_enhancements", "protoss_ground_armor", "protoss_ground_weapons"}); ++step_; }
+			return; }
+		if (race == 0) { // Zerg
+			if (step_ == 0) { dir_.add("zergling", lv_.size + 4, true, Squads::kAlpha); ++step_; }
+			if (step_ == 1 && now >= 3 * m) { dir_.add_front("hydralisk", 4, true, Squads::kAlpha); front({"metabolic_boost"}); ++step_; }
+			if (step_ == 2 && now >= 7 * m) { dir_.add_front("lurker", 2, true, Squads::kBravo); ++step_; }
+			if (step_ == 3 && now >= 9 * m) { front({"muscular_augments", "zerg_carapace", "zerg_missile_attacks"}); ++step_; }
+			return; }
 		if (step_ == 0) { dir_.add("marine", lv_.size + 4, true, Squads::kAlpha); ++step_; }
-		// each step goes to the top of the list (the Marines kept up below it would take all the money otherwise)
 		if (step_ == 1 && now >= 3 * m) { dir_.add_front("firebat", 2, true, Squads::kAlpha); dir_.add_front("medic", 2, true, Squads::kAlpha); dir_.add_front("stim_packs"); dir_.add_front("academy"); ++step_; }
 		if (step_ == 2 && now >= 7 * m) { dir_.add_front("siege_mode"); dir_.add_front("siege_tank", 2, true, Squads::kBravo); ++step_; }
 		if (step_ == 3 && now >= 9 * m) { dir_.add_front("u238_shells"); dir_.add_front("infantry_armor"); dir_.add_front("infantry_weapons"); ++step_; }
