@@ -102,6 +102,32 @@ inline std::vector<ParityMap> parity_maps(const chk::Scenario& base, int ax, int
 		m.units.push_back({Marine, ax, ay, P1});
 		auto& a = m.trigger({P1}); a.conditions.push_back({kAlways}); a.actions.push_back({kMoveUnit, A, 0, 0, 0, kCurrentPlayer, (int)B, Marine, 0});
 		auto& b = m.trigger({P1}); b.conditions.push_back({kBring, B, kCurrentPlayer, 1, Marine, kExactly}); win(m, b, "move-unit"); });
+	// the "most / least / score" family (trigger-engine-full): strictly more or fewer than every other player in the game
+	make("most-least", "Command the Most and Command the Least compare with the other players", [&](MissionMap& m, int, int) {
+		m.units.push_back({Marine, ax - 16, ay, P1}); m.units.push_back({Marine, ax + 16, ay, P1}); m.units.push_back({Zergling, bx, by, P8});
+		auto& a = m.trigger({P1}); a.conditions.push_back({kCommandMost, 0, 0, 0, kMen}); a.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 10, 0, kSetSwitchOn});
+		auto& b = m.trigger({P8}); b.conditions.push_back({kCommandLeast, 0, 0, 0, kMen}); b.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 11, 0, kSetSwitchOn});
+		auto& c = m.trigger({P1}); c.conditions.push_back({kSwitch, 0, 0, 0, 0, kIsSet, 10}); c.conditions.push_back({kSwitch, 0, 0, 0, 0, kIsSet, 11}); win(m, c, "most-least"); });
+	make("most-tie", "a tie: Command the Most holds for nobody", [&](MissionMap& m, int, int) {
+		m.units.push_back({Marine, ax, ay, P1}); m.units.push_back({Zergling, bx, by, P8});
+		auto& a = m.trigger({P1}); a.conditions.push_back({kCommandMost, 0, 0, 0, kMen}); a.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 12, 0, kSetSwitchOn});
+		auto& b = m.trigger({P1}); b.conditions.push_back({kElapsed, 0, 0, 3, 0, kAtLeast}); b.conditions.push_back({kSwitch, 0, 0, 0, 0, kIsCleared, 12}); win(m, b, "most-tie"); });
+	make("most-at", "Commands the Most At counts only the location", [&](MissionMap& m, int A, int) {
+		m.units.push_back({Marine, ax, ay, P1}); m.units.push_back({Zergling, bx - 16, by, P8}); m.units.push_back({Zergling, bx + 16, by, P8});
+		auto& a = m.trigger({P1}); a.conditions.push_back({kCommandMostAt, A, 0, 0, kMen}); win(m, a, "most-at"); });
+	make("resources-most", "Most and Least Resources after Set Resources", [&](MissionMap& m, int, int) {
+		auto& a = m.trigger({P1}); a.conditions.push_back({kAlways}); a.actions.push_back({kSetResources, 0, 0, 0, 0, kCurrentPlayer, 500, 0, kAdd});
+		auto& b = m.trigger({P1}); b.conditions.push_back({kMostResources, 0, 0, 0, 0, 0, 0}); b.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 13, 0, kSetSwitchOn});
+		auto& c = m.trigger({P8}); c.conditions.push_back({kLeastResources, 0, 0, 0, 0, 0, 0}); c.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 14, 0, kSetSwitchOn});
+		auto& d = m.trigger({P1}); d.conditions.push_back({kSwitch, 0, 0, 0, 0, kIsSet, 13}); d.conditions.push_back({kSwitch, 0, 0, 0, 0, kIsSet, 14}); win(m, d, "resources-most"); });
+	make("score", "Set Score, Score, Highest and Lowest Score (custom), and Total", [&](MissionMap& m, int, int) {
+		auto& a = m.trigger({P1}); a.conditions.push_back({kAlways}); a.actions.push_back({kSetScore, 0, 0, 0, 0, kCurrentPlayer, 100, kScoreCustom, kAdd});
+		auto& b = m.trigger({P8}); b.conditions.push_back({kLowestScore, 0, 0, 0, 0, 0, kScoreCustom}); b.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 15, 0, kSetSwitchOn});
+		auto& c = m.trigger({P1}); c.conditions.push_back({kScore, 0, kCurrentPlayer, 100, 0, kAtLeast, kScoreCustom}); c.conditions.push_back({kScore, 0, kCurrentPlayer, 100, 0, kAtLeast, kScoreTotal});
+		c.conditions.push_back({kHighestScore, 0, 0, 0, 0, 0, kScoreCustom}); c.conditions.push_back({kSwitch, 0, 0, 0, 0, kIsSet, 15}); win(m, c, "score"); });
+	make("kills-score", "a kill: Most Kills and the Kills score", [&](MissionMap& m, int, int) {
+		m.units.push_back({Marine, ax - 20, ay, P1}); m.units.push_back({Zergling, ax + 20, ay, P8, 1});
+		auto& a = m.trigger({P1}); a.conditions.push_back({kMostKills, 0, 0, 0, kAnyUnit}); a.conditions.push_back({kScore, 0, kCurrentPlayer, 1, 0, kAtLeast, kScoreKills}); win(m, a, "kills-score"); });
 	return out;
 }
 

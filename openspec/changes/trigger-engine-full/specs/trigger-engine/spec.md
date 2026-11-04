@@ -38,9 +38,8 @@ and Buildings, Kills and Razings, and Total; Set Score adds to, subtracts from o
 
 ### Requirement: Unit actions
 The engine SHALL run Create Unit, Create Unit with Properties, Kill Unit, Kill Unit at Location, Remove Unit, Remove Unit
-at Location, Move Unit, Move Location, Order, Give Units to Player, Set Invincibility, Set Doodad State (traps; doors are
-reported), Modify Unit Hangar Count and Modify Unit Hit Points, Energy, Shield Points and Resource Amount. Verified by
-`fp_trigtest`.
+at Location, Move Unit, Move Location, Order, Give Units to Player, Set Invincibility, Modify Unit Hangar Count and Modify
+Unit Hit Points, Energy, Shield Points and Resource Amount. Verified by `fp_trigtest`.
 
 #### Scenario: Create and order
 - **WHEN** a trigger creates 3 Zerglings for player 8 at location A and orders them to attack-move to location B
@@ -49,10 +48,6 @@ reported), Modify Unit Hangar Count and Modify Unit Hit Points, Energy, Shield P
 #### Scenario: Remove does not count as a death
 - **WHEN** a trigger removes a unit
 - **THEN** its owner's death count for that type does not change, while Kill Unit does change it
-
-#### Scenario: A trap switched off
-- **WHEN** a trigger sets the doodad state of a trap at location A to disabled
-- **THEN** the trap is disabled, and toggling it again enables it
 
 #### Scenario: A Carrier's hangar
 - **WHEN** a trigger adds 4 to the hangar count of player 1's Carrier at A
@@ -69,8 +64,9 @@ actions and Set Next Scenario SHALL be accepted and do nothing (they are not rep
 
 ### Requirement: Unsupported triggers are reported, not fatal
 A map using a condition or action this engine does not support SHALL load and play. Each unsupported kind is listed
-once when the map loads (on the console and the HUD). Such a condition is false, and such an action is skipped. Verified
-by `fp_trigtest` (a map with an unsupported condition and action loads, and its supported triggers run).
+once when the map loads (on the console and the HUD). Such a condition is false, and such an action is skipped (Set
+Doodad State among them: OpenBW runs no traps or doors). Verified by `fp_trigtest` (a map with an unsupported condition
+and action loads, and its supported triggers run).
 
 #### Scenario: Unsupported action
 - **WHEN** a trigger has "Run AI Script" (not a shared-vision script) followed by "Set Switch 3"

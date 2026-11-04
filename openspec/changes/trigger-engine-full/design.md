@@ -11,12 +11,12 @@
 ## Goals / Non-Goals
 
 **Goals:**
-- Every condition and action of the scenario format, except Run AI Script (row 9) and doors, runs or is deliberately
-  accepted.
+- Every condition and action of the scenario format runs or is deliberately accepted, except Run AI Script (row 9) and
+  Set Doodad State (OpenBW).
 
 **Non-Goals:**
 - AI scripts beyond shared vision.
-- Doors.
+- Traps and doors (OpenBW).
 - Pausing the game.
 
 ## Decisions
@@ -40,11 +40,10 @@
      - Score: a score type;
      - Resources: ore, gas or both, the condition's resource byte.
    - The tie rule is the one to check in 1.16.1: parity map `most-tie`.
-3. **Set Doodad State.**
-   - Targets are units at the location of the player and type (`units_at`). A trap (`unit_is_trap`) gets
-     `status_flag_disabled` cleared (enable, modifier 4), set (disable, 5) or toggled (6).
-   - Doors (`Special_*_Door`) are skipped. At load the action is reported as "Set Doodad State on a door (OpenBW has
-     no doors)" when its unit type is a door.
+3. **Set Doodad State stays unsupported** (found while building). The plan was to switch a trap's
+   `status_flag_disabled`, but OpenBW runs no traps: a trap's order (`HiddenGun`) stops the game with an error on its
+   first frame, as `OpenDoor` and `CloseDoor` do. The action is reported as "Set Doodad State (OpenBW runs no traps or
+   doors)". A map holding a trap cannot be played at all until OpenBW runs them.
 4. **Modify Unit Hangar Count** (`group2_n` the number to add, `num_n` how many units, 0 all). For each Carrier or
    Reaver of the player and type at the location, up to its capacity:
    - create an Interceptor or Scarab, finish it and complete it;
