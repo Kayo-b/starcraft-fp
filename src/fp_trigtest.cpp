@@ -84,13 +84,29 @@ int main(int argc, char** argv) {
 
 		// 4. Unsupported kinds are reported once and skipped; the rest of the trigger runs.
 		{ chk::MissionMap m; m.players[0] = {kHuman, kTerran, 0}; m.players[7] = {kComputer, kZerg, 1};
-		  auto& t = m.trigger({0}); t.conditions.push_back({kAlways}); t.actions.push_back({kDoodadState}); t.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 2, 0, kSetSwitchOn});
-		  auto& u = m.trigger({0}); u.conditions.push_back({21 /* Score */, 0, 0, 0, 0, kAtLeast});  u.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 3, 0, kSetSwitchOn});
-		  auto& v = m.trigger({0}); v.conditions.push_back({kAlways}); v.actions.push_back({kCenterView}); v.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 4, 0, kSetSwitchOn});
+		  // Run AI Script with a script that is not shared vision ('Rscu', twice: listed once), and the briefing-only condition Mission Briefing
+		  auto& t = m.trigger({0}); t.conditions.push_back({kAlways}); t.actions.push_back({kAiScript, 0, 0, 0, 0, 0, 0x75637352}); t.actions.push_back({kAiScript, 0, 0, 0, 0, 0, 0x75637352}); t.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 2, 0, kSetSwitchOn});
+		  auto& u = m.trigger({0}); u.conditions.push_back({kMissionBriefing, 0, 0, 0, 0, kAtLeast});  u.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 3, 0, kSetSwitchOn});
+		  auto& v = m.trigger({0}); v.conditions.push_back({kAlways}); v.actions.push_back({kCenterView}); v.actions.push_back({kPauseGame}); v.actions.push_back({kUnpauseGame}); v.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 4, 0, kSetSwitchOn});
 		  Scenario sc = base; m.write_into(sc); Run r = open_run(sc); play(r, 40);
 		  std::string rep; for (auto& s : r.m->unsupported()) rep += (rep.empty() ? "" : "; ") + s;
-		  check(r.m->unsupported().size() == 2 && rep.find("Set Doodad State") != std::string::npos && rep.find("Score") != std::string::npos, "unsupported kinds are listed once at load: " + rep);
-		  check(r.m->switch_set(2) && !r.m->switch_set(3) && r.m->switch_set(4), "the map plays: an unsupported action is skipped, an unsupported condition is false, Center View does nothing and is not reported"); }
+		  check(r.m->unsupported().size() == 2 && rep.find("Rscu") != std::string::npos && rep.find("Mission Briefing") != std::string::npos, "unsupported kinds are listed once at load: " + rep);
+		  check(r.m->switch_set(2) && !r.m->switch_set(3) && r.m->switch_set(4), "the map plays: an unsupported action is skipped, an unsupported condition is false, Center View and Pause / Unpause Game do nothing and are not reported"); }
+		// 4b. Modify Unit Hangar Count: a Carrier armed, and launching them.
+		{ chk::MissionMap m; m.players[0] = {kHuman, kProtoss, 0}; m.players[7] = {kComputer, kZerg, 1};
+		  const int Carrier = (int)UnitTypes::Protoss_Carrier;
+		  int A = m.loc("A", ax - 48, ay - 48, ax + 48, ay + 48); m.units.push_back({Carrier, ax, ay, 0});
+		  auto& t = m.trigger({0}); t.conditions.push_back({kAlways}); t.actions.push_back({kModifyHangar, A, 0, 0, 0, kCurrentPlayer, 4, Carrier, 0}); t.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 2, 0, kSetSwitchOn});
+		  auto& d = m.trigger({0}); d.conditions.push_back({kNever}); d.actions.push_back({kDoodadState, A, 0, 0, 0, 7, 0, (int)UnitTypes::Special_Pit_Door, kToggleSwitch});
+		  Scenario sc = base; m.write_into(sc); Run r = open_run(sc); state_functions& fn = r.g->fn();
+		  unit_t* carrier = nullptr; for (unit_t& u : r.g->st().player_units[0]) if (fn.unit_is_carrier(&u)) carrier = &u;
+		  play(r, 40); size_t ic = carrier ? fn.unit_interceptor_count(carrier) : 0;
+		  check(carrier && ic == 4 && r.m->switch_set(2), bwgame::format("Modify Unit Hangar Count +4: the Carrier holds %d Interceptors", (int)ic).c_str());
+		  std::string rep; for (auto& s : r.m->unsupported()) rep += s + "; ";
+		  check(rep.find("Set Doodad State (OpenBW runs no traps or doors)") != std::string::npos, "Set Doodad State is reported: " + rep);
+		  unit_t* z = r.g->spawn((UnitTypes)Zergling, xy{ax + 120, ay}, 7); int out = 0;
+		  if (carrier && z) { fn.set_unit_order(carrier, fn.get_order_type(Orders::CarrierAttack), z); for (int i = 0; i < 240; ++i) { r.g->step(); out = std::max(out, (int)carrier->carrier.outside_count); } }
+		  check(out > 0, bwgame::format("and launches them when it attacks (%d out at once)", out).c_str()); }
 
 		// 5. The parity set: every map ends in Victory in our engine.
 		auto maps = parity_maps(base, ax, ay, bx, by);

@@ -50,6 +50,12 @@ description and the trigger code in `fp_parity.h` to see what it tests.
 | text-comment | Display Text, objectives and Comment run and the trigger goes on | Victory | not checked | |
 | give | Give Units to Player hands a unit over | Victory | not checked | |
 | move-unit | Move Unit puts a unit at another location | Victory | not checked | |
+| most-least | Command the Most and Command the Least compare with the other players | Victory | not checked | |
+| most-tie | a tie: Command the Most holds for nobody | Victory | not checked | |
+| most-at | Commands the Most At counts only the location | Victory | not checked | |
+| resources-most | Most and Least Resources after Set Resources | Victory | not checked | |
+| score | Set Score, Score, Highest and Lowest Score (custom), and Total | Victory | not checked | |
+| kills-score | a kill: Most Kills and the Kills score | Victory | not checked | |
 
 ## Open questions the maps answer
 

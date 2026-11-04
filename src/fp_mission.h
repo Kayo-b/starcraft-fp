@@ -86,6 +86,7 @@ private:
 	int timer_ = 0; std::array<int, 12> wait_ms_{}; std::array<bool, 12> waiting_{};
 	std::array<bool, 256> switches_{};
 	std::array<std::array<int, 228>, 12> deaths_{}, kills_{};
+	std::array<std::array<int, 8>, 12> score_add_{}; // Set Score's adjustments, per player and score type (score())
 	int countdown_ = -1; bool timer_paused_ = false;
 	End end_ = End::none;
 	std::vector<Message> messages_; std::string objectives_; int objectives_frame_ = -1;
@@ -188,10 +189,46 @@ private:
 		case chk::kSwitch: return c.extra_n < 256 && (c.num_n == chk::kIsSet ? switches_[c.extra_n] : c.num_n == chk::kIsCleared ? !switches_[c.extra_n] : false);
 		case chk::kElapsed: return compare(c.num_n, st().current_frame / kSecond, (int)c.count_n);
 		case chk::kOpponents: return compare(c.num_n, fn().trigger_opponent_count(owner, c.group), (int)c.count_n);
+		case chk::kScore: return compare(c.num_n, score(owner, c.extra_n), (int)c.count_n);
+		// the current player against every other player in the game: strictly more or fewer (a tie holds for nobody)
+		case chk::kCommandMost: case chk::kCommandLeast: return ranks(owner, c.type == chk::kCommandMost, [&](int p) { return unit_count(st(), p, p, c.unit_id, true); });
+		case chk::kCommandMostAt: case chk::kCommandLeastAt: { if (c.location < 1 || c.location > st().locations.size()) return false;
+			auto counts = fn().trigger_bring_count(st().locations[c.location - 1]);
+			return ranks(owner, c.type == chk::kCommandMostAt, [&](int p) { return unit_count(counts, p, p, c.unit_id, true); }); }
+		case chk::kMostKills: case chk::kLeastKills: return ranks(owner, c.type == chk::kMostKills, [&](int p) { return table_sum(kills_, p, p, c.unit_id); });
+		case chk::kHighestScore: case chk::kLowestScore: return ranks(owner, c.type == chk::kHighestScore, [&](int p) { return score(p, c.extra_n); });
+		case chk::kMostResources: case chk::kLeastResources: return ranks(owner, c.type == chk::kMostResources, [&](int p) {
+			return (c.extra_n == 0 || c.extra_n == 2 ? st().current_minerals[p] : 0) + (c.extra_n == 1 || c.extra_n == 2 ? st().current_gas[p] : 0); });
 		case chk::kAlways: return true;
 		case chk::kNever: return false;
 		default: return false; // unsupported: reported when the map loaded
 		}
+	}
+	// Whether `owner`'s value is strictly above (most) or below (least) every other player's still in the game.
+	template<typename F> bool ranks(int owner, bool most, F value) {
+		const int mine = value(owner);
+		for (int p = 0; p < 8; ++p) { if (p == owner || !in_game(p)) continue; int v = value(p); if (most ? v >= mine : v <= mine) return false; }
+		return true;
+	}
+	// A player's score of a type: Units and Buildings are OpenBW's build scores, Kills and Razings the destroy score of
+	// what the player killed (units, buildings), Custom 0; the sums are their parts; each type then plus Set Score's
+	// adjustment of it.
+	int score(int p, int type) {
+		if (p < 0 || p >= 12 || type < 0 || type > 7) return 0;
+		auto killed = [&](bool buildings) { int r = 0; for (int t = 0; t < 228; ++t) if (kills_[p][t]) { const unit_type_t* ut = fn().get_unit_type((UnitTypes)t);
+			if (((ut->group_flags & GroupFlags::Building) != 0) == buildings) r += kills_[p][t] * ut->destroy_score; } return r; };
+		int base = 0;
+		switch (type) {
+		case chk::kScoreUnits: base = st().unit_score[p]; break;
+		case chk::kScoreBuildings: base = st().building_score[p]; break;
+		case chk::kScoreKills: base = killed(false); break;
+		case chk::kScoreRazings: base = killed(true); break;
+		case chk::kScoreUnitsBuildings: base = score(p, chk::kScoreUnits) + score(p, chk::kScoreBuildings); break;
+		case chk::kScoreKillsRazings: base = score(p, chk::kScoreKills) + score(p, chk::kScoreRazings); break;
+		case chk::kScoreTotal: base = score(p, chk::kScoreUnits) + score(p, chk::kScoreBuildings) + score(p, chk::kScoreKills) + score(p, chk::kScoreRazings) + score(p, chk::kScoreCustom); break;
+		default: break;
+		}
+		return base + score_add_[p][type];
 	}
 
 	// ---- actions ----
@@ -306,6 +343,22 @@ private:
 			fn().set_unit_energy(u, fp8::from_raw((int32_t)((int64_t)fn().unit_max_energy(u).raw_value * std::min<int>(100, (int)a.group2_n) / 100))); return true;
 		case chk::kModifyResources: for (unit_t* u : units_at((int)a.location, owner, a.group_n, chk::kAnyUnit, a.num_n)) if (fn().ut_resource(u)) fn().set_unit_resources(u, (int)a.group2_n); return true;
 		case chk::kAlliance: for (int p : fn().trigger_players(owner, a.group_n)) if (p != owner && p < 12) st().alliances[owner][p] = std::min<int>(2, a.extra_n); return true;
+		case chk::kSetScore: if (a.extra_n <= 7) for (int p : fn().trigger_players(owner, a.group_n)) { if (p >= 8) continue;
+			int now = score(p, (int)a.extra_n); score_add_[p][a.extra_n] += modify(now, a.num_n, (int)a.group2_n) - now; }
+			return true;
+		case chk::kModifyHangar: // Interceptors or Scarabs made and stored as OpenBW's hangar order stores a finished one
+			for (unit_t* u : units_at((int)a.location, owner, a.group_n, a.extra_n, a.num_n)) {
+				const bool carrier = fn().unit_is_carrier(u); if (!carrier && !fn().unit_is_reaver(u)) continue;
+				const unit_type_t* ft = fn().get_unit_type(carrier ? UnitTypes::Protoss_Interceptor : UnitTypes::Protoss_Scarab);
+				for (int k = 0; k < (int)a.group2_n; ++k) {
+					size_t have = (carrier ? fn().unit_interceptor_count(u) : fn().unit_scarab_count(u)) + fn().unit_queued_fighter_units(u);
+					if (have >= (carrier ? fn().unit_max_interceptor_count(u) : fn().unit_max_scarab_count(u))) break;
+					unit_t* n = fn().create_unit(ft, u->sprite->position, u->owner); if (!n) break;
+					fn().finish_building_unit(n); fn().complete_unit(n); fn().hide_unit(n);
+					n->fighter.parent = u; n->fighter.is_outside = false;
+					if (carrier) { u->carrier.inside_units.push_front(*n); ++u->carrier.inside_count; } else { u->reaver.inside_units.push_front(*n); ++u->reaver.inside_count; } } }
+			return true;
+		case chk::kPauseGame: case chk::kUnpauseGame: return true; // the player keeps control in first person
 		default: return true; // unsupported: reported when the map loaded, skipped here
 		}
 	}
@@ -333,10 +386,11 @@ private:
 
 	// ---- unsupported kinds, once ----
 	void report_unsupported() {
-		static const std::set<int> conds = {chk::kCountdown, chk::kCommand, chk::kBring, chk::kAccumulate, chk::kKill, chk::kSwitch, chk::kElapsed, chk::kOpponents, chk::kDeaths, chk::kAlways, chk::kNever};
-		static const std::set<int> acts = {1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 54, 55, 56, 57};
+		static const std::set<int> conds = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23}; // all but Mission Briefing (13)
+		static std::set<int> acts; if (acts.empty()) for (int k = 1; k <= 57; ++k) if (k != chk::kDoodadState) acts.insert(k); // all but Set Doodad State (AI scripts are reported below)
 		static const char* cname[24] = {"", "Countdown Timer", "Command", "Bring", "Accumulate", "Kill", "Command the Most", "Commands the Most At", "Most Kills", "Highest Score", "Most Resources", "Switch", "Elapsed Time", "Mission Briefing", "Opponents", "Deaths", "Command the Least", "Command the Least At", "Least Kills", "Lowest Score", "Least Resources", "Score", "Always", "Never"};
-		static const char* aname[58] = {"", "Victory", "Defeat", "Preserve Trigger", "Wait", "Pause Game", "Unpause Game", "Transmission", "Play WAV", "Display Text Message", "Center View", "Create Unit with Properties", "Set Mission Objectives", "Set Switch", "Set Countdown Timer", "Run AI Script", "Run AI Script At Location", "Leader Board (Control)", "Leader Board (Control At Location)", "Leader Board (Resources)", "Leader Board (Kills)", "Leader Board (Points)", "Kill Unit", "Kill Unit At Location", "Remove Unit", "Remove Unit At Location", "Set Resources", "Set Score", "Minimap Ping", "Talking Portrait", "Mute Unit Speech", "Unmute Unit Speech", "Leaderboard Computer Players", "Leaderboard Goal (Control)", "Leaderboard Goal (Control At Location)", "Leaderboard Goal (Resources)", "Leaderboard Goal (Kills)", "Leaderboard Goal (Points)", "Move Location", "Move Unit", "Leaderboard (Greed)", "Set Next Scenario", "Set Doodad State", "Set Invincibility", "Create Unit", "Set Deaths", "Order", "Comment", "Give Units to Player", "Modify Unit Hit Points", "Modify Unit Energy", "Modify Unit Shield Points", "Modify Unit Resource Amount", "Modify Unit Hanger Count", "Pause Timer", "Unpause Timer", "Draw", "Set Alliance Status"};
+		// Set Doodad State: OpenBW runs neither traps nor doors (their orders HiddenGun, OpenDoor... stop it with an error)
+		static const char* aname[58] = {"", "Victory", "Defeat", "Preserve Trigger", "Wait", "Pause Game", "Unpause Game", "Transmission", "Play WAV", "Display Text Message", "Center View", "Create Unit with Properties", "Set Mission Objectives", "Set Switch", "Set Countdown Timer", "Run AI Script", "Run AI Script At Location", "Leader Board (Control)", "Leader Board (Control At Location)", "Leader Board (Resources)", "Leader Board (Kills)", "Leader Board (Points)", "Kill Unit", "Kill Unit At Location", "Remove Unit", "Remove Unit At Location", "Set Resources", "Set Score", "Minimap Ping", "Talking Portrait", "Mute Unit Speech", "Unmute Unit Speech", "Leaderboard Computer Players", "Leaderboard Goal (Control)", "Leaderboard Goal (Control At Location)", "Leaderboard Goal (Resources)", "Leaderboard Goal (Kills)", "Leaderboard Goal (Points)", "Move Location", "Move Unit", "Leaderboard (Greed)", "Set Next Scenario", "Set Doodad State (OpenBW runs no traps or doors)", "Set Invincibility", "Create Unit", "Set Deaths", "Order", "Comment", "Give Units to Player", "Modify Unit Hit Points", "Modify Unit Energy", "Modify Unit Shield Points", "Modify Unit Resource Amount", "Modify Unit Hanger Count", "Pause Timer", "Unpause Timer", "Draw", "Set Alliance Status"};
 		std::set<std::string> seen;
 		for (int i = 0; i < 8; ++i) for (auto& rt : running_[i]) {
 			for (const auto& c : rt.t->conditions) { if (c.type == 0) break; if (!conds.count(c.type)) seen.insert(std::string("condition ") + (c.type < 24 ? cname[c.type] : ("#" + std::to_string(c.type)).c_str())); }
@@ -353,6 +407,7 @@ private:
 		for (int i = 0; i < 12; ++i) { add(wait_ms_[i]); add(waiting_[i]); }
 		for (int i = 0; i < 256; ++i) if (switches_[i]) add(i);
 		for (int p = 0; p < 12; ++p) for (int t = 0; t < 228; ++t) { if (deaths_[p][t]) { add(p * 1000 + t); add(deaths_[p][t]); } if (kills_[p][t]) { add(p * 1000 + t + 500); add(kills_[p][t]); } }
+		for (int p = 0; p < 12; ++p) for (int t = 0; t < 8; ++t) if (score_add_[p][t]) { add(p * 16 + t + 900000); add((uint32_t)score_add_[p][t]); }
 		for (int i = 0; i < 8; ++i) for (auto& rt : running_[i]) { add(rt.flags); add(rt.index); }
 		if (behavior_hash) add(behavior_hash());
 		return v;

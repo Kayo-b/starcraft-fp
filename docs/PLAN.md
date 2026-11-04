@@ -150,7 +150,7 @@ change. Done rows are in number order; the `todo` rows follow in the order they 
 | 7.8 | `eyelevel-dragoon-level` | the eye-level Dragoon seen level (drawn from 0 degrees, not 5): the user still saw it from above | `done` |
 | 7.9 | `eyelevel-dragoon-turning` | a Dragoon that faces where it walks: StarCraft draws each of its poses with the body facing the camera (three leg pictures: away, sideways, toward), so in first person it sidesteps. The SC Evo mod's Dragoon posed through its own Stand, Walk and Attack at the animation script's poses, drawn at eye level in the 17 directions, recoloured to the Remastered palette (as the buildings), as the game's eye-level Dragoon file; `m3_pose.py` learns to sample an animation over time (`model_anim.py`, `turn_check.py`) | `done` |
 | 7.10 | `ai-races` | the skirmish AI opponent in each race (`--enemy`): a Protoss and a Zerg build script for its director and squads; found and fixed: gas for research, Drones kept out of squads | `done` |
-| 8 | `trigger-engine-full` | Use Map Settings compatibility | `todo` |
+| 8 | `trigger-engine-full` | Use Map Settings compatibility: every condition but Mission Briefing (the most / least / score family), Set Score, Modify Unit Hangar Count, Pause and Unpause Game accepted; six parity maps; Set Doodad State stays unsupported (OpenBW runs no traps or doors) | `done` |
 | 9 | `campaign-ai`, `campaign-mode` | `aiscript.bin` interpreter; the original campaigns in first person | `todo` |
 
 Phase 1 leftovers (M3.6, M4, M5, M6) stay their own changes, taken when something needs them (M8's hit feedback likely

@@ -23,7 +23,11 @@ namespace fp {
 namespace chk {
 
 // Condition types, action types, player groups and unit groups as the scenario format numbers them.
-enum Cond : int { kCountdown = 1, kCommand = 2, kBring = 3, kAccumulate = 4, kKill = 5, kCommandMost = 6, kSwitch = 11, kElapsed = 12, kOpponents = 14, kDeaths = 15, kAlways = 22, kNever = 23 };
+enum Cond : int { kCountdown = 1, kCommand = 2, kBring = 3, kAccumulate = 4, kKill = 5, kCommandMost = 6, kCommandMostAt = 7, kMostKills = 8,
+	kHighestScore = 9, kMostResources = 10, kSwitch = 11, kElapsed = 12, kMissionBriefing = 13, kOpponents = 14, kDeaths = 15, kCommandLeast = 16,
+	kCommandLeastAt = 17, kLeastKills = 18, kLowestScore = 19, kLeastResources = 20, kScore = 21, kAlways = 22, kNever = 23 };
+// Score types (the condition's and Set Score's type byte).
+enum ScoreType : int { kScoreTotal = 0, kScoreUnits = 1, kScoreBuildings = 2, kScoreUnitsBuildings = 3, kScoreKills = 4, kScoreRazings = 5, kScoreKillsRazings = 6, kScoreCustom = 7 };
 enum Act : int {
 	kVictory = 1, kDefeat = 2, kPreserve = 3, kWait = 4, kPauseGame = 5, kUnpauseGame = 6, kTransmission = 7, kPlayWav = 8, kText = 9, kCenterView = 10,
 	kCreateWithProps = 11, kObjectives = 12, kSetSwitch = 13, kSetCountdown = 14, kAiScript = 15, kAiScriptAt = 16, kLeaderControl = 17,

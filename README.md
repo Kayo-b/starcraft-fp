@@ -63,11 +63,14 @@ triggers (there is no AI yet). You play one hero: your unit standing in a locati
 ground weapon. A map that gives you none is refused. The FPS controls apply, and the fire-rate/range tuning applies to the hero's own
 shots, not to the map's other units of its type. The fog of war is on.
 - **Triggers**: our own engine (`src/fp_mission.h`), for every player in the game: StarCraft's loop (players 1-8 in order, every 31
-  frames, waits, Preserve Trigger), the conditions Countdown Timer, Command, Bring, Accumulate, Kill, Switch, Elapsed Time, Opponents,
-  Deaths, Always and Never, and most actions (victory/defeat/draw, text, transmissions, objectives, switches, the countdown timer, create /
-  kill / remove / move / order / give units, deaths, resources, invincibility, hit points, energy, shields, alliances, comments).
-  Camera, sound, portrait and leaderboard actions do nothing in first person. Anything else (AI scripts beyond shared vision, Set Doodad
-  State, scores, ...) is listed on the console when the map loads and skipped; such a condition is false.
+  frames, waits, Preserve Trigger), every condition but Mission Briefing (the "most" and "least" ones compare you with every other player
+  in the game, strictly: a tie holds for nobody; scores: Units and Buildings are OpenBW's build scores, Kills and Razings the destroy
+  score of what you killed, Custom, and their sums), and every action but two (victory/defeat/draw, text, transmissions, objectives,
+  switches, the countdown timer, create / kill / remove / move / order / give units, deaths, resources, scores, invincibility, hit points,
+  energy, shields, hangar counts, alliances, comments). Camera, sound, portrait, pause and leaderboard actions do nothing in first person.
+  Not yet: AI scripts beyond shared vision (an AI script interpreter is roadmap row 9), and Set Doodad State: OpenBW runs no traps or
+  doors (a map holding a trap stops with an error, whatever its triggers). They are listed on the console when the map loads and skipped;
+  such a condition is false.
 - **HUD**: the mission's messages (8 s each, at most 6), its objectives (top right; O hides and shows them), the countdown timer, and
   MISSION COMPLETE / MISSION FAILED. Your hero dying fails the mission. R plays it again.
 - **Directives** (`fp:` in a trigger's Comment action; StarEdit and StarCraft ignore comments, so the map stays valid in both):
