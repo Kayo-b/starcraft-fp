@@ -52,6 +52,17 @@ SEQ_OF = {'Init': 'Stand', 'Walking': 'Walk', 'GndAttkInit': 'Attack'}
 
 # ---- the unit's animation script ----
 
+# iscript.bin operand layouts per opcode (OpenBW's load_iscript_bin): 2 = u16, 1 = u8, b = u16 branch, j = jump,
+# e = end, v = u8 count + u16s. Also read by anim_frames.py.
+ISCRIPT_OPS = {0: '2', 1: '2', 2: '1', 3: '1', 4: '11', 5: '1', 6: '11', 7: 'j', 8: '211', 9: '211', 10: '2', 11: '2',
+               12: '', 13: '211', 14: '211', 15: '211', 16: '211', 17: '211', 18: '2', 19: '211', 20: '211', 21: '21',
+               22: 'e', 23: '1', 24: '2', 25: 'v', 26: '22', 27: '', 28: 'v', 29: '', 30: '1b', 31: '1', 32: '1',
+               33: '', 34: '1', 35: '1', 36: '1', 37: '1', 38: '', 39: '', 40: '1', 41: '1', 42: '', 43: '1', 44: '1',
+               45: '', 46: '', 47: '', 48: '', 49: '1', 50: '', 51: '', 52: '1', 53: 'b', 54: '', 55: '2', 56: '1',
+               57: 'b', 58: '2b', 59: '22b', 60: '22b', 61: '11', 62: '', 63: 'b', 64: '2', 65: '1', 66: '211', 67: '',
+               68: ''}
+
+
 def script_groups(ex, image):
     """Init / Walking / GndAttkInit -> the directional groups their code plays, in order (each frame // 17 once;
     GndAttkInit up to where it turns back), the ticks it waits per pass and the px its `move`s take the unit per pass
@@ -59,13 +70,7 @@ def script_groups(ex, image):
     im = open(os.path.join(ex, 'arr/images.dat'), 'rb').read()
     want = struct.unpack_from('<999I', im, 999 * 10)[image]
     raw = open(os.path.join(ex, 'scripts/iscript.bin'), 'rb').read()
-    # operand layouts (OpenBW's load_iscript_bin): 2 = u16, 1 = u8, b = u16 branch, j = jump, e = end, v = u8 count + u16s
-    ops = {0: '2', 1: '2', 2: '1', 3: '1', 4: '11', 5: '1', 6: '11', 7: 'j', 8: '211', 9: '211', 10: '2', 11: '2',
-           12: '', 13: '211', 14: '211', 15: '211', 16: '211', 17: '211', 18: '2', 19: '211', 20: '211', 21: '21',
-           22: 'e', 23: '1', 24: '2', 25: 'v', 26: '22', 27: '', 28: 'v', 29: '', 30: '1b', 31: '1', 32: '1', 33: '',
-           34: '1', 35: '1', 36: '1', 37: '1', 38: '', 39: '', 40: '1', 41: '1', 42: '', 43: '1', 44: '1', 45: '',
-           46: '', 47: '', 48: '', 49: '1', 50: '', 51: '', 52: '1', 53: 'b', 54: '', 55: '2', 56: '1', 57: 'b',
-           58: '2b', 59: '22b', 60: '22b', 61: '11', 62: '', 63: 'b', 64: '2', 65: '1', 66: '211', 67: '', 68: ''}
+    ops = ISCRIPT_OPS
     p = struct.unpack_from('<I', raw, 0)[0]
     while True:
         sid, addr = struct.unpack_from('<hH', raw, p)

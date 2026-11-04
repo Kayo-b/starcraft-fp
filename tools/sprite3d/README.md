@@ -411,6 +411,37 @@ sprites, reshaped for the eye-level view, with GazPrash's 2d-to-3d-voxelizer.
     - **Results.** Frames with a loose piece or speck the original lacks: Zergling 161 -> 0, Firebat 3 -> 0, tank
       hull 20 -> 0 (the drips under the treads). Red in the Firebat's visor: up to 22 a frame -> up to 3.
       `starcraft-data/eyelevel-versions/tidy-v1` (README, logs, before/after sheets).
+  - **The tank's treads** (2026-11-04, roadmap 7.12; the user, on tidy-v1: "missing pixels on the front and back ...
+    in the treadmill lower part"). The carving thins the tread fronts into drips, and tidy-v1's unsure-sliver rule
+    dropped them, so the treads ended high and ragged.
+    - `anim_tidy.py --treads N` closes each notch in the lower half's bottom outline narrower than N px down to the
+      drips beside it (a grey closing of each column's lowest drawn row), in the colour and mask above. It applies
+      to the directions in `--tread-dirs` (0-3, 13-16: the tread fronts toward or away from you). In side views the
+      gaps between tread teeth are real.
+    - `--no-slivers` keeps only the piece rule.
+    - The hull was rebuilt from clean-v1 with `--no-slivers --treads 9`: 9425 px in 31 frames, relief_check 0
+      (`eyelevel-versions/tidy-v2`).
+  - **Editing frames by hand** (`anim_frames.py`, 2026-11-04, roadmap 7.12; the user: "i wanna edit the frames for
+    the zergling and the firebat").
+    - **`export ANIM OUT_DIR [--original ORIG]`.** Every frame goes on one canvas aligned on the unit's position (the
+      union of the tiles plus 8 px).
+      - `dirDD/gGG.png` is the picture (RGBA), and `dirDD/team/gGG.png` the player-colour mask (greyscale).
+      - For reference only: `original/` (the original sprite's frame, its box centre on the same pixel) and
+        `preview/` (as a red player sees it).
+      - Also `deaths/`, `index.png` (a row per pose, a column per direction, each frame at 2x) and `manifest.json`.
+      - `README.txt` names each pose from the animation script (each entry followed through its jumps; the operand
+        table is `model_anim.ISCRIPT_OPS`).
+      - A folder's numbered `gGG.png` open in Aseprite as that direction's poses in order.
+    - **`import OUT_DIR NEW.anim`.** A frame whose drawn pixels (alpha >= 128, their colour and mask) hash as
+      exported is kept: an editor that clears the colour of transparent pixels does not count as an edit.
+      - An edited frame is stored as the game draws it (alpha 0 or 255), in a tile grown by whole blocks, so the old
+        4x4 block grid stays. After encoding, every block whose drawn pixels did not change gets the source's bytes
+        back.
+      - So frames left alone are byte for byte, and in an edited frame only the blocks holding the edit change.
+      - It refuses a source changed since export, or a picture with no alpha, and lists edited frames with their
+        loose pieces and specks before and after.
+    - **`selftest ANIM`** (12 s on the Zergling): an unedited round trip keeps all 296 frames; erasing 6x6 px of one
+      frame changes only its blocks holding the patch.
   - Calibrated tilts: Marine 31, Medic 41, Hydralisk 42, Lurker 42 (poor fit), Firebat 44, turret 44.5, tank 45,
     Overlord 46, Vulture 46 (poor), Drone 47, SCV 49, Zergling 38.5.
   - Memory: the Siege Tank's grid bounds are 306 x 306 x 633 (59M voxels, 5 GB a pose; three in parallel ran the
