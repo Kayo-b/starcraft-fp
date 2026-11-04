@@ -69,6 +69,11 @@ build/fp_terraintest: src/fp_terraintest.cpp $(HDRS)
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $< -o $@ -pthread
 
+# The SC2 model exporter for tools/sprite3d (OBJ + textures; no OpenBW).
+build/m3_obj: tools/sprite3d/m3_obj.cpp src/fp_m3.h
+	@mkdir -p build
+	$(CXX) -std=c++17 -O2 -w -Isrc $< -o $@
+
 build/terrain_survey: tools/terrain_survey.cpp $(HDRS)
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $< -o $@ -pthread

@@ -2,7 +2,8 @@
 Hive are one model (HatcherySCBW.m3, each form with its own bones and texture); its "Stand", "Stand B" and "Stand C"
 animations show one form each, the other forms' bones scaled to nothing. This evaluates the animation's bones (first
 key of every track; rest values where the animation has none), skins the vertices (4 weighted bones each) and writes
-the OBJ `m3_obj` wrote with the posed positions, dropping the triangles that collapse. Struct layouts from m3addon's
+the OBJ `m3_obj` wrote with the posed positions, dropping the triangles that collapse. "SEQUENCE@MS" poses it at that
+time of the animation instead (`pose_at`: keys interpolated, vectors linearly, quaternions normalised). Struct layouts from m3addon's
 structures.xml (MODL v23+, BONE v1, STC_ v4, SEQS v1/2, REGN v3+).
 
     m3_obj ASSET_ROOT MODEL.m3 OUT/sc2/NAME             (rest pose: OBJ, faces, UVs, textures)
@@ -95,6 +96,69 @@ def pose(f, seq):
     return A, I
 
 
+def seq_range(f, k):
+    _, so, sn, sv = f.ref(f.m + 16)
+    size = 96 if sv == 1 else 92
+    return f.u32(so + k * size + 20), f.u32(so + k * size + 24)
+
+
+def tracks_at(f, seq, t):
+    """animId -> value at time t (ms) of the sequence's tracks: vectors lerped, quaternions nlerped."""
+    m = f.m
+    _, stc_o, _, _ = f.ref(m + 28)
+    _, stg_o, _, _ = f.ref(m + 40)
+    out = {}
+    for c in f.array(stg_o + seq * 24 + 12, 'I').astype(int):
+        co = stc_o + c * 204
+        ids, refs = f.array(co + 20, 'I').astype(int), f.array(co + 32, 'I').astype(int)
+        for aid, r in zip(ids, refs):
+            kind, idx = r >> 16, r & 0xFFFF
+            if aid in out or kind not in (2, 3):
+                continue
+            _, to, tn, _ = f.ref(co + (72 if kind == 2 else 84))
+            if idx >= tn:
+                continue
+            fr, keys = f.ref(to + idx * 32), f.ref(to + idx * 32 + 20)
+            if keys is None:
+                continue
+            n = 3 if kind == 2 else 4
+            vals = f.f32(keys[1], n * keys[2]).reshape(-1, n)
+            times = np.array(struct.unpack_from('<%di' % fr[2], f.d, fr[1])) if fr else np.zeros(1)
+            j = int(np.searchsorted(times, t, side='right')) - 1
+            if j < 0:
+                v = vals[0]
+            elif j >= len(times) - 1:
+                v = vals[min(len(vals) - 1, len(times) - 1)]
+            else:
+                a = (t - times[j]) / max(1, times[j + 1] - times[j])
+                v0, v1 = vals[j], vals[j + 1]
+                if n == 4 and np.dot(v0, v1) < 0:
+                    v1 = -v1
+                v = v0 * (1 - a) + v1 * a
+            out[aid] = v
+    return out
+
+
+def pose_at(f, seq, t):
+    """Absolute bone matrices at time t of a sequence (as m3_pose.pose, with interpolated keys) and inverse rests."""
+    tracks = tracks_at(f, seq, t)
+    _, bo, bn, _ = f.ref(f.m + 80)
+    A = np.zeros((bn, 4, 4))
+    for b in range(bn):
+        o = bo + b * 160
+        parent = f.i16(o + 20)
+        loc = tracks.get(f.u32(o + 28), f.f32(o + 32, 3))
+        rot = tracks.get(f.u32(o + 64), f.f32(o + 68, 4))
+        scl = tracks.get(f.u32(o + 108), f.f32(o + 112, 3))
+        L = np.eye(4)
+        L[:3, :3] = quat_matrix(rot) * scl
+        L[:3, 3] = loc
+        A[b] = A[parent] @ L if 0 <= parent < b else L
+    iref = next(e for e in f.E if e[0] == 'IREF')
+    I = np.array(struct.unpack_from('<%df' % (16 * iref[2]), f.d, iref[1])).reshape(-1, 4, 4).transpose(0, 2, 1)
+    return A, I
+
+
 def skinned(f, A, I):
     """Posed vertex positions, in the vertex order `m3_obj` writes."""
     m = f.m
@@ -130,7 +194,11 @@ if __name__ == '__main__':
         print('\n'.join('%3d %s' % kv for kv in enumerate(names)))
         sys.exit()
     base, seq, out = sys.argv[2], sys.argv[3], sys.argv[4]
-    A, I = pose(f, names.index(seq))
+    if '@' in seq:  # a time in the animation
+        seq, ms = seq.rsplit('@', 1)
+        A, I = pose_at(f, names.index(seq), float(ms))
+    else:
+        A, I = pose(f, names.index(seq))
     V = skinned(f, A, I)
     only = 't' + sys.argv[sys.argv.index('--only') + 1] if '--only' in sys.argv else None
     lines, vi, kept, dropped, cur = [], 0, 0, 0, None

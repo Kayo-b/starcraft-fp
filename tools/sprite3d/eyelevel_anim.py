@@ -162,6 +162,31 @@ def write_anim(path, box_w, box_h, frames, tilt=0.0):
         f.write(bytes(head) + rec + table + b''.join(blobs))
 
 
+def write_placed(a, placed, path, tilt):
+    """Frames placed relative to the original's box centre (x, y of their top-left, rgba, team mask), one per frame of
+    the original `a`, written as an anim at `path` whose box grows evenly from the original's to fit them all (it keeps
+    the original's parity, so the centre stays on the same half-pixel). Returns the anim read back."""
+    ex = max(max(-x, x + r.shape[1]) for x, y, r, t in placed)
+    ey = max(max(-y, y + r.shape[0]) for x, y, r, t in placed)
+    BW = a.box_w + 2 * int(np.ceil(max(0.0, ex - a.box_w / 2.0)))
+    BH = a.box_h + 2 * int(np.ceil(max(0.0, ey - a.box_h / 2.0)))
+    frames = [(int(round(x + BW / 2.0)), int(round(y + BH / 2.0)), r, t) for x, y, r, t in placed]
+    write_anim(path, BW, BH, frames, tilt)
+    return Anim(path)
+
+
+def contact_sheet(check, ngroups, path):
+    """Every directional group's 17 directions as written, cropped to what is drawn."""
+    imgs = [[ev.on_black(check.frame(g * 17 + d)) for d in range(17)] for g in range(ngroups)]
+    alpha = np.zeros(imgs[0][0].shape[:2], bool)
+    for row in imgs:
+        for im in row:
+            alpha |= im.max(2) > 0
+    ys, xs = np.nonzero(alpha)
+    rows = [np.concatenate([im[ys.min():ys.max() + 1, xs.min():xs.max() + 1] for im in row], 1) for row in imgs]
+    Image.fromarray(np.concatenate(rows, 0)).save(path)
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('anim')
@@ -242,28 +267,12 @@ if __name__ == '__main__':
             masks['f%d' % i] = relief[i][1]  # stretched surfaces and filled holes
         else:
             placed.append(original(i))
-    # the box keeps the original's parity, so the centre stays on the same half-pixel
-    ex = max(max(-x, x + r.shape[1]) for x, y, r, t in placed)
-    ey = max(max(-y, y + r.shape[0]) for x, y, r, t in placed)
-    BW = a.box_w + 2 * int(np.ceil(max(0.0, ex - a.box_w / 2.0)))
-    BH = a.box_h + 2 * int(np.ceil(max(0.0, ey - a.box_h / 2.0)))
-    frames = [(int(round(x + BW / 2.0)), int(round(y + BH / 2.0)), r, t) for x, y, r, t in placed]
-    W, H = BW, BH
     name = os.path.basename(o.anim)
-    write_anim(os.path.join(o.out, name), W, H, frames, tilt)
+    check = write_placed(a, placed, os.path.join(o.out, name), tilt)
     if masks:
         np.savez_compressed(os.path.join(o.out, os.path.splitext(name)[0] + '.masks.npz'), **masks)
-    check = Anim(os.path.join(o.out, name))
-    # contact sheet: every directional group's 17 directions as written (rebuilt, relief or kept), cropped to what is drawn
     if ngroups:
-        imgs = [[ev.on_black(check.frame(g * 17 + d)) for d in range(17)] for g in range(ngroups)]
-        alpha = np.zeros(imgs[0][0].shape[:2], bool)
-        for row in imgs:
-            for im in row:
-                alpha |= im.max(2) > 0
-        ys, xs = np.nonzero(alpha)
-        rows = [np.concatenate([im[ys.min():ys.max() + 1, xs.min():xs.max() + 1] for im in row], 1) for row in imgs]
-        Image.fromarray(np.concatenate(rows, 0)).save(os.path.join(o.out, 'sheet.png'))
+        contact_sheet(check, ngroups, os.path.join(o.out, 'sheet.png'))
     log('%s: %d frames (%d groups rebuilt, %d %s, %d single frames), box %dx%d (original %dx%d), eye-level at %.0f deg'
         % (name, len(check.frames), len(rebuilt), ngroups - len(rebuilt), 'by their own depth' if relief else 'kept',
            len(a.frames) - 17 * ngroups, check.box_w, check.box_h, a.box_w, a.box_h, o.elev))

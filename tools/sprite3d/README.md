@@ -358,6 +358,37 @@ sprites, reshaped for the eye-level view, with GazPrash's 2d-to-3d-voxelizer.
     Zealot's (fitted on its voxel models, drawn from the same 36-degree tilt; the Dragoon has none of its own): at
     -1.67 (the buildings' scale) and -2.1 the body squashes into a band. Drawn level, a 39 px sliver beside the core
     (frame 170) could not be joined; `bridge` now drops pieces it cannot join under 80 px (`BRIDGE_DROP`).
+  - **The Dragoon from the mod's model** (`model_anim.py`, 2026-11-04, roadmap 7.9; the user asked about its walk).
+    StarCraft draws every Dragoon pose with the body facing the camera: idle and attack are one picture in all 17
+    directions (left-right symmetry 0.84-0.85 in every one), the walk three leg pictures (away 0-3, sideways 4-12,
+    toward 13-16). So the mod's DragoonSCBW.m3 is drawn instead:
+    - **Poses and fit.** The model is posed by its own Stand (1500 ms), Walk (1000 ms) and Attack (834 ms) at even phases
+      of the script's Init, Walking and GndAttkInit groups (`script_groups` reads `iscript.bin`). It is fitted once to
+      the stand front view (direction 16, 36 degrees): turn, size and height only, its origin on the unit's point,
+      outline IoU 0.71 (mod_unit.fit's start from a single view's hull went to 0.25).
+    - **Drawing.** Each pose is drawn level in the 17 directions by a numpy z-buffer rasteriser (2x supersampled, back
+      faces culled as the game does). It is lit with the game's model light read in the camera's axes.
+    - **Colours.** The texture is recoloured with `colour_map` learnt on the front view. Without `gold`, since lit the
+      Dragoon reads closest without it; 1.6,6 turned it yellow.
+    - **Team colour.** The mod's team areas are dark and half strength (1 - alpha, median 0.44): their lightness is
+      mapped onto the original's team areas (median 83) and their strength scaled to full at the median, or the plate
+      came out dark or pink.
+    - **Attack glow.** The emissive layer's largest blob over 120 (a dim rim light reaches 40-100 all round, which at
+      40 pasted the whole outline) is carried by the front-most vertex under it and drawn as a light in the 5
+      directions facing the viewer.
+    - **Deaths** stay the original's.
+    - **Checks.** `turn_check.py`: every group's 17 directions different, and the side view lopsided where the front is
+      symmetric (0.8+; a walk's front is lopsided mid-stride, so there it says nothing). The original fails all 24
+      groups, the model passes all 24. `relief_check.py` passes too (0 loose pieces or specks, 63.5 outline pixels a
+      frame).
+    - **Found: the mod's walk barely steps.** Its big gold legs swing in the air (their tips stay 0.25-0.7 of its
+      height up). What stands on the ground, small claws under the body, moves 2.4 game px against the body per cycle,
+      while the script moves the unit 42 px. Those claws slide; the play check decides if it shows.
+    - `m3_obj` now writes each texture's alpha (`_tN_alpha.pgm`) and the batches' `# alphatest` / `# twosided`
+      (`make build/m3_obj`). `m3_pose.py` poses at any time (`pose_at`, moved from `mod_unit.py`; "SEQUENCE@MS" on its
+      command line).
+    - `out/dragoon/model_ingame.png` (level relief above, the model below, five headings),
+      `model_walk_slow.gif` (original / level / model walking), `model_attack.png`.
   - Calibrated tilts: Marine 31, Medic 41, Hydralisk 42, Lurker 42 (poor fit), Firebat 44, turret 44.5, tank 45,
     Overlord 46, Vulture 46 (poor), Drone 47, SCV 49, Zergling 38.5.
   - Memory: the Siege Tank's grid bounds are 306 x 306 x 633 (59M voxels, 5 GB a pose; three in parallel ran the
