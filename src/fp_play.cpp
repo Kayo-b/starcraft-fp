@@ -63,6 +63,7 @@
 #include <SDL2/SDL_ttf.h>
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -108,7 +109,7 @@ struct Session {
 	std::unique_ptr<Squads> squads;     // with the director and a hero: the three squads (fp_squads.h); a mission's "FP Squad" (Alpha)
 	bool skirmish = false;              // --skirmish: your hero and base against the other base, single player
 	std::unique_ptr<Ai> ai;             // --skirmish: the other side (fp_ai.h)
-	std::string note;                   // a line for the HUD's first seconds (the director is Terran only)
+	std::string note;                   // a line for the HUD's first seconds
 	bool watch = false; std::unique_ptr<Fps> watched; // --watch: a recorded game and its FPS layer, which nobody plays
 	ModelLibrary* models = nullptr; // 3D models (kept across restarts: loaded models stay cached)
 	int model_mode = Renderer::kModelsBuildings; // kept across restarts; M cycles it
@@ -172,11 +173,9 @@ struct Session {
 			for (int i = 0; i < a.start_frame && !done(); ++i) step();
 		}
 		note.clear();
-		if (a.director && game && !watch && game->st().players[game->owner()].race != race_t::terran) { // the director plans Terran only
-			note = "The production director is Terran only: command your base from above (F)"; std::cout << "director: Terran only; your base is yours to command from above (F)" << std::endl; }
-		else if (a.director && game && !watch) { // the production director acts for this player (fp_director.h)
+		if (a.director && game && !watch) { // the production director acts for this player, in its race (fp_director.h)
 			director = std::make_unique<Director>(*game); std::string bad;
-			if (!a.produce.empty() && !director->add_list(a.produce, bad)) std::cerr << "--produce: not in the Terran tech table: " << bad << "\n";
+			if (!a.produce.empty() && !director->add_list(a.produce, bad)) std::cerr << "--produce: not in your race's tech table: " << bad << "\n";
 			if (fps) { squads = std::make_unique<Squads>(*game, fps.get()); director->on_produced = [this](unit_t* u, int sq) { squads->join(u, sq); }; } }
 		if (models) { r->set_models(models); r->set_model_mode(model_mode); }
 		r->set_eyelevel(eyelevel);
@@ -539,19 +538,23 @@ int main(int argc, char** argv) {
 		enum : int { kMSupport = 1, kMSquad, kMJoin, kMProduce, kMRemoveLast, kMResearch, kMBuild, kMExpand };
 		auto leaf = [](const std::string& l, int act, int arg, int icon) { MenuItem m; m.label = l; m.action = act; m.arg = arg; m.icon = icon; return m; };
 		auto nice_name = [](std::string n) { for (auto& c : n) if (c == '_') c = ' '; if (!n.empty()) n[0] = (char)std::toupper((unsigned char)n[0]); return n; };
-		// The game's own name of a tech table entry (stat_txt), without "Terran "; the table's name without stat_txt.
+		// The player's race (bwgame race_t: 0 Zerg, 1 Terran, 2 Protoss) and its tech table (fp_techtree.h).
+		auto my_race = [&]() { return s.game ? (int)s.game->st().players[s.game->owner()].race : 1; };
+		auto my_table = [&]() -> const std::vector<tech::Item>& { return tech::table(my_race()); };
+		// The game's own name of a tech table entry (stat_txt), without its race ("Terran "); the table's name without stat_txt.
 		auto game_name = [&](const tech::Item& it) {
 			int label = 0; if (s.game) { state_functions& fn = s.game->fn();
 				label = it.kind == tech::Kind::unit ? it.id + 1 : it.kind == tech::Kind::research ? fn.get_tech_type((TechTypes)it.id)->label : fn.get_upgrade_type((UpgradeTypes)it.id)->label; }
 			std::string n = label > 0 ? assets.names().unit(label - 1) : std::string();
 			if (n.empty() || n.rfind("Unit ", 0) == 0) return nice_name(it.name);
-			return n.rfind("Terran ", 0) == 0 ? n.substr(7) : n; };
+			for (const char* r : {"Terran ", "Protoss ", "Zerg "}) if (n.rfind(r, 0) == 0) return n.substr(std::strlen(r));
+			return n; };
 		// Its command icon: a unit's id, a research's or upgrade's from OpenBW's types.
 		auto item_icon = [&](const tech::Item& it) { if (it.kind == tech::Kind::unit) return it.id; if (!s.game) return -1;
 			return it.kind == tech::Kind::research ? s.game->fn().get_tech_type((TechTypes)it.id)->icon : s.game->fn().get_upgrade_type((UpgradeTypes)it.id)->icon; };
 		auto build_menu = [&]() {
 			menu.root = MenuItem{}; menu.close(); placing = UnitTypes::None; join_squad = Squads::kBravo;
-			const auto& T = tech::terran(); auto entry = [&](const tech::Item& it, int act) { return leaf(game_name(it), act, (int)(&it - &T[0]), item_icon(it)); };
+			const auto& T = my_table(); auto entry = [&](const tech::Item& it, int act) { return leaf(game_name(it), act, (int)(&it - &T[0]), item_icon(it)); };
 			auto page = [](const std::string& l, int icon, std::vector<MenuItem> c) { MenuItem m; m.label = l; m.icon = icon; m.children = std::move(c); return m; };
 			// the support calls by the player's race (their units' icons; the Comsat scan's own)
 			const int race = s.game ? (int)s.game->st().players[s.game->owner()].race : 1; const Support::RaceKit& rk = Support::kit(race);
@@ -563,21 +566,27 @@ int main(int argc, char** argv) {
 				if (s.squads) menu.root.children.push_back(page("Squad", basic, {order(Squads::kAlpha, "Follow me", Squads::kFollow, 233), order(Squads::kAlpha, "Attack here", Squads::kAttack, 230),
 					order(Squads::kAlpha, "Move here", Squads::kMove, 228), order(Squads::kAlpha, "Hold", Squads::kHold, 255)}));
 				return; }
-			MenuItem produce = page("Produce", (int)UnitTypes::Terran_Barracks, {});
-			for (const char* n : {"marine", "firebat", "medic", "ghost", "vulture", "siege_tank", "goliath", "wraith", "dropship", "science_vessel", "battlecruiser", "valkyrie"}) {
-				produce.children.push_back(entry(*tech::find(n), kMProduce)); produce.children.back().counted = true; }
+			// the race's pages and their icons: Produce lists its combat units in table order (no workers, buildings, Overlords)
+			using U = UnitTypes; const bool zerg = race == 0, protoss = race == 2; const Director::Kit kit = Director::kit(race);
+			MenuItem produce = page("Produce", (int)(zerg ? U::Zerg_Hatchery : protoss ? U::Protoss_Gateway : U::Terran_Barracks), {});
+			for (const auto& it : T) { if (it.kind != tech::Kind::unit || tech::is_worker((U)it.id) || it.id == (int)U::Zerg_Overlord) continue;
+				tech::Make how = tech::make(it); if (how == tech::Make::place || how == tech::Make::morph_building || how == tech::Make::addon) continue;
+				produce.children.push_back(entry(it, kMProduce)); produce.children.back().counted = true; }
 			produce.children.push_back(leaf("Remove the last entry", kMRemoveLast, 0, 236));
-			MenuItem research = page("Research", (int)UnitTypes::Terran_Academy, {}), upgrades = page("Upgrades", (int)UnitTypes::Terran_Engineering_Bay, {});
+			MenuItem research = page("Research", (int)(zerg ? U::Zerg_Queens_Nest : protoss ? U::Protoss_Templar_Archives : U::Terran_Academy), {}),
+				upgrades = page("Upgrades", (int)(zerg ? U::Zerg_Evolution_Chamber : protoss ? U::Protoss_Forge : U::Terran_Engineering_Bay), {});
 			for (const auto& it : T) if (it.kind == tech::Kind::research) research.children.push_back(entry(it, kMResearch)); else if (it.kind == tech::Kind::upgrade) upgrades.children.push_back(entry(it, kMResearch));
-			MenuItem squads = page("Squads", (int)UnitTypes::Terran_Marine, {});
+			MenuItem squads = page("Squads", basic, {});
+			const int hero_icon = (int)fps_player_unit((race_t)race), join_icon = (int)(zerg ? U::Zerg_Hatchery : protoss ? U::Protoss_Gateway : U::Terran_Barracks);
+			const U d1 = zerg ? U::Zerg_Sunken_Colony : protoss ? U::Protoss_Photon_Cannon : U::Terran_Bunker, d2 = zerg ? U::Zerg_Spore_Colony : protoss ? U::Protoss_Shield_Battery : U::Terran_Missile_Turret; // the race's defences
 			for (int q = 0; q < Squads::kSquads; ++q) {
-				MenuItem b = page(Squads::name(q), q == Squads::kEscort ? (int)UnitTypes::Hero_Jim_Raynor_Marine : (int)UnitTypes::Terran_Marine, {}), join = leaf(std::string("New units join ") + Squads::name(q), kMJoin, q, (int)UnitTypes::Terran_Barracks);
+				MenuItem b = page(Squads::name(q), q == Squads::kEscort ? hero_icon : basic, {}), join = leaf(std::string("New units join ") + Squads::name(q), kMJoin, q, join_icon);
 				if (q == Squads::kEscort) b.children = {order(q, "Follow me", Squads::kFollow, 233), join};
-				else b.children = {order(q, "Attack here", Squads::kAttack, 230), order(q, "Move here", Squads::kMove, 228), order(q, "Hold", Squads::kHold, 255), order(q, "Follow me", Squads::kFollow, 233), order(q, "Defend the base", Squads::kDefend, (int)UnitTypes::Terran_Bunker), join};
+				else b.children = {order(q, "Attack here", Squads::kAttack, 230), order(q, "Move here", Squads::kMove, 228), order(q, "Hold", Squads::kHold, 255), order(q, "Follow me", Squads::kFollow, 233), order(q, "Defend the base", Squads::kDefend, (int)d1), join};
 				squads.children.push_back(b); }
-			MenuItem build = page("Build", 234, {leaf("Bunker", kMBuild, (int)UnitTypes::Terran_Bunker, (int)UnitTypes::Terran_Bunker), leaf("Missile Turret", kMBuild, (int)UnitTypes::Terran_Missile_Turret, (int)UnitTypes::Terran_Missile_Turret)});
-			menu.root.children = {produce, research, upgrades, squads, build, leaf("Expand", kMExpand, 0, (int)UnitTypes::Terran_Command_Center)};
-			if (s.support) menu.root.children.push_back(page("Support", (int)UnitTypes::Terran_Comsat_Station, support));
+			MenuItem build = page("Build", 234, {leaf(game_name(*tech::find(tech::Kind::unit, (int)d1)), kMBuild, (int)d1, (int)d1), leaf(game_name(*tech::find(tech::Kind::unit, (int)d2)), kMBuild, (int)d2, (int)d2)});
+			menu.root.children = {produce, research, upgrades, squads, build, leaf("Expand", kMExpand, 0, (int)kit.hall)};
+			if (s.support) menu.root.children.push_back(page("Support", zerg || protoss ? (int)rk.eye : (int)U::Terran_Comsat_Station, support));
 		};
 		build_menu();
 		auto support_key = [&](int c) { std::string why = s.support->call(c, pick.gx, pick.gy, pick.ground); cmd.say(why.empty() ? std::string(s.support->title_of(c)) + " called" : why); };
@@ -591,7 +600,7 @@ int main(int argc, char** argv) {
 			return lvl <= G.fn().player_max_upgrade_level(me, u) ? lvl : 0; };
 		// What a menu action does, aimed at the crosshair now; false when it is refused for the aim (the menu stays open).
 		auto menu_do = [&](const MenuItem& it, int count, bool keep) -> bool {
-			const auto& T = tech::terran(); xy at{(int)pick.gx, (int)pick.gy};
+			const auto& T = my_table(); xy at{(int)pick.gx, (int)pick.gy};
 			switch (it.action) {
 				case kMSupport: if (s.support) { int me = s.game->owner(); bool ready = s.support->charges(me, it.arg) > 0 && s.support->seconds_left(me, it.arg) == 0;
 					if (ready && !pick.ground) { cmd.say("Aim at the floor to call support"); return false; } support_key(it.arg); } break;
@@ -619,9 +628,11 @@ int main(int argc, char** argv) {
 		// Build: where the footprint goes (top-left tile under the crosshair) and whether the player can build there.
 		auto placement = [&](xy_t<size_t>& tile) -> bool { if (placing == UnitTypes::None || !pick.ground || !s.game) return false; Game& G = *s.game;
 			const unit_type_t* ut = G.fn().get_unit_type(placing); tile = {(size_t)std::max(0, (int)(pick.gx - ut->placement_size.x / 2 + 16) / 32), (size_t)std::max(0, (int)(pick.gy - ut->placement_size.y / 2 + 16) / 32)};
-			xy c{(int)tile.x * 32 + ut->placement_size.x / 2, (int)tile.y * 32 + ut->placement_size.y / 2}; unit_t* scv = nullptr;
-			for (unit_t& u : G.st().player_units[G.owner()]) if (u.unit_type->id == UnitTypes::Terran_SCV && !G.fn().unit_dying(&u) && (!scv || std::hypot(u.sprite->position.x - c.x, u.sprite->position.y - c.y) < std::hypot(scv->sprite->position.x - c.x, scv->sprite->position.y - c.y))) scv = &u;
-			return scv && G.fn().can_place_building(scv, G.owner(), ut, c, false, false); };
+			xy c{(int)tile.x * 32 + ut->placement_size.x / 2, (int)tile.y * 32 + ut->placement_size.y / 2}; unit_t* scv = nullptr; const UnitTypes w = Director::kit(my_race()).worker;
+			for (unit_t& u : G.st().player_units[G.owner()]) if (u.unit_type->id == w && !G.fn().unit_dying(&u) && (!scv || std::hypot(u.sprite->position.x - c.x, u.sprite->position.y - c.y) < std::hypot(scv->sprite->position.x - c.x, scv->sprite->position.y - c.y))) scv = &u;
+			const tech::Item* it = tech::find(tech::Kind::unit, (int)placing); // Sunken, Spore: a Creep Colony goes there; Cannon, Battery: a Pylon comes beside it if unpowered
+			const unit_type_t* as = it && it->at == UnitTypes::Zerg_Creep_Colony ? G.fn().get_unit_type(UnitTypes::Zerg_Creep_Colony) : G.fn().ut_requires_psionic_matrix(ut) ? G.fn().get_unit_type(UnitTypes::Protoss_Pylon) : ut;
+			return scv && G.fn().can_place_building(scv, G.owner(), as, c, false, false); };
 		bool help = false, show_objectives = true; int objectives_seen = -1; std::string compass_mark; // H: the controls overlay; O: the mission's objectives panel; the cardinal mark at the compass's centre (tests)
 		Feedback fx; const unit_t* last_tgt = nullptr; // tracers, impact puffs, hit marker, damage direction, low HP (fp_feedback.h); the last target aimed at
 		// Multiplayer: commanding the base (free camera, game-mode controls) instead of playing the hero; when to say that
@@ -884,11 +895,17 @@ int main(int argc, char** argv) {
 			auto K = [&](double t, const char* w, std::function<void()> f) { st.plan.push_back({t, w, f}); };
 			// copied into the steps that use it: they run after this block
 			auto listed = [&s](const char* name) { int n = 0; for (const auto& e : s.director->entries()) n += std::string(e.item->name) == name; return n; };
-			K(0.5, "check start", [&] { int cc = 0, scv = 0; for (unit_t& u : G().st().player_units[G().owner()]) { cc += u.unit_type->id == UnitTypes::Terran_Command_Center; scv += u.unit_type->id == UnitTypes::Terran_SCV; }
-				st.check(bwgame::format("skirmish: your hero (camera on it), a Command Center (%d), SCVs (%d), the director and squads running", cc, scv).c_str(), F_().alive() && v.follow == F_().player() && cc == 1 && scv >= 4 && s.director && s.squads);
+			// the race's own entries, as its menu lists them: the first and third unit, the first research and upgrade, the first defence
+			static std::string unit1, unit3, research1, upgrade1; static UnitTypes defence1 = UnitTypes::None; static int unit1_arg = -1, produce_n = 0;
+			{ const auto& T = my_table(); const auto& R = menu.root.children; unit1_arg = R[0].children[0].arg; unit1 = T[(size_t)unit1_arg].name; unit3 = T[(size_t)R[0].children[2].arg].name;
+			  research1 = T[(size_t)R[1].children[0].arg].name; upgrade1 = T[(size_t)R[2].children[0].arg].name; defence1 = (UnitTypes)R[4].children[0].arg; produce_n = (int)R[0].children.size(); }
+			static const Director::Kit kit = Director::kit(my_race());
+			K(0.5, "check start", [&] { int cc = 0, scv = 0; for (unit_t& u : G().st().player_units[G().owner()]) { cc += tech::satisfies(u.unit_type->id, kit.hall); scv += u.unit_type->id == kit.worker; }
+				st.check(bwgame::format("skirmish: your hero (camera on it), a town hall (%d), workers (%d), the director and squads running", cc, scv).c_str(), F_().alive() && v.follow == F_().player() && cc == 1 && scv >= 4 && s.director && s.squads);
 				if (unit_t* h = F_().player()) { G().fn().u_set_status_flag(h, unit_t::status_flag_invincible, true); // out onto open ground, away from the base's buildings
 					xy c = G().start_location(G().owner()); const double PI = 3.14159265358979323846;
-					for (int k = 0; k < 16; ++k) { xy p{c.x + (int)(std::cos(k * PI / 8) * 360), c.y + (int)(std::sin(k * PI / 8) * 360)};
+					const int out = kit.race == 0 ? 280 : 360; // a Zerg defence goes on creep: nearer the Hatchery
+					for (int k = 0; k < 16; ++k) { xy p{c.x + (int)(std::cos(k * PI / 8) * out), c.y + (int)(std::sin(k * PI / 8) * out)};
 						if (p.x > 64 && p.y > 64 && p.x < (int)G().st().game->map_width - 64 && p.y < (int)G().st().game->map_height - 64 && G().fn().is_walkable(p) && G().fn().is_reachable(c, p)) { F_().place(p.x, p.y); break; } } }
 				v.cam.pitch = -a.rh * 0.3; });
 			// C opens it; the mouse still turns the camera; 4 Squads, B Alpha, F "new units join Alpha"
@@ -901,26 +918,26 @@ int main(int argc, char** argv) {
 			K(0.95, "check join", [&] { st.check("F: \"new units join Alpha\", and the menu closes", !menu.open && join_squad == Squads::kAlpha); });
 			// 1 Produce, A Marine, 6
 			K(1.0, "C", [&] { push_char('c'); }); K(1.04, "1", [&] { push_char('1'); });
-			K(1.08, "screenshot", [&] { st.check("1 opens Produce: every Terran unit, then \"remove the last entry\"", menu.open && menu.page().label == "Produce" && menu.page().children.size() == 13); shot_window("_menu"); });
+			K(1.08, "screenshot", [&] { st.check(bwgame::format("1 opens Produce: every unit of your race (%d), then \"remove the last entry\"", produce_n - 1).c_str(), menu.open && menu.page().label == "Produce" && (int)menu.page().children.size() == produce_n && produce_n >= 11 && (kit.race != 1 || produce_n == 13)); shot_window("_menu"); });
 			K(1.12, "a", [&] { push_char('a'); });
-			K(1.16, "6", [&] { st.check("A (Marine) asks how many", menu.open && menu.counting() && menu.counting()->arg == (int)(tech::find("marine") - &tech::terran()[0])); push_char('6'); });
+			K(1.16, "6", [&] { st.check(("A (" + unit1 + ") asks how many").c_str(), menu.open && menu.counting() && menu.counting()->arg == unit1_arg); push_char('6'); });
 			K(1.2, "check entry", [&] { bool ok = s.director && !s.director->entries().empty(); const auto* e = ok ? &s.director->entries().back() : nullptr;
-				st.check("6: the list ends with Marine x6 for Alpha, and the menu closes", !menu.open && e && std::string(e->item->name) == "marine" && e->count == 6 && !e->maintain && e->squad == Squads::kAlpha);
-				st.check(bwgame::format("the menu drew the original icons (%d drawn)", (int)icon_tex.size()).c_str(), !assets.icons() || icon_tex.count((int)UnitTypes::Terran_Marine * 4 + Icons::kReady)); });
-			// 1 Produce, C Medic, Shift+4: keep four
+				st.check(("6: the list ends with " + unit1 + " x6 for Alpha, and the menu closes").c_str(), !menu.open && e && e->item->name == unit1 && e->count == 6 && !e->maintain && e->squad == Squads::kAlpha);
+				st.check(bwgame::format("the menu drew the original icons (%d drawn)", (int)icon_tex.size()).c_str(), !assets.icons() || icon_tex.count(tech::find(unit1)->id * 4 + Icons::kReady)); });
+			// 1 Produce, C (the third unit: Medic, High Templar, Lurker), Shift+4: keep four
 			K(1.25, "C", [&] { push_char('c'); }); K(1.3, "1", [&] { push_char('1'); }); K(1.35, "c", [&] { push_char('c'); }); K(1.4, "Shift+4", [&] { push_char('4', KMOD_LSHIFT); });
 			K(1.45, "check keep", [&] { const auto* e = s.director->entries().empty() ? nullptr : &s.director->entries().back();
-				st.check("C (Medic), Shift+4: a maintain entry of 4 Medics", e && std::string(e->item->name) == "medic" && e->count == 4 && e->maintain); });
-			// 2 Research, A Stim Packs, twice: the second is refused
+				st.check(("C (" + unit3 + "), Shift+4: a maintain entry of 4").c_str(), e && e->item->name == unit3 && e->count == 4 && e->maintain); });
+			// 2 Research, A (Stim Packs, Psionic Storm, Burrowing), twice: the second is refused
 			K(1.5, "C", [&] { push_char('c'); }); K(1.55, "2", [&] { push_char('2'); }); K(1.6, "a", [&] { push_char('a'); });
-			K(1.65, "check stim", [&, listed] { st.check("2 Research, A: Stim Packs is listed", !menu.open && listed("stim_packs") == 1); push_char('c'); });
+			K(1.65, "check stim", [&, listed] { st.check(("2 Research, A: " + research1 + " is listed").c_str(), !menu.open && listed(research1.c_str()) == 1); push_char('c'); });
 			K(1.7, "2", [&] { push_char('2'); }); K(1.75, "a", [&] { push_char('a'); });
-			K(1.8, "check stim again", [&, listed] { st.check(("Stim Packs again is refused (\"" + cmd.msg + "\")").c_str(), !menu.open && listed("stim_packs") == 1 && cmd.msg.find("already") != std::string::npos); });
-			// 3 Upgrades, A Infantry Weapons, twice: levels 1 and 2
+			K(1.8, "check stim again", [&, listed] { st.check((research1 + " again is refused (\"" + cmd.msg + "\")").c_str(), !menu.open && listed(research1.c_str()) == 1 && cmd.msg.find("already") != std::string::npos); });
+			// 3 Upgrades, A (Infantry Weapons, Ground Weapons, Melee Attacks), twice: levels 1 and 2
 			K(1.85, "C", [&] { push_char('c'); }); K(1.9, "3", [&] { push_char('3'); }); K(1.95, "a", [&] { push_char('a'); });
 			K(2.0, "C", [&] { push_char('c'); }); K(2.05, "3", [&] { push_char('3'); }); K(2.1, "a", [&] { push_char('a'); });
-			K(2.15, "check upgrades", [&] { int l1 = 0, l2 = 0; for (const auto& e : s.director->entries()) if (std::string(e.item->name) == "infantry_weapons") { l1 += e.count == 1; l2 += e.count == 2; }
-				st.check("3 Upgrades, A twice: Infantry Weapons level 1, then level 2", l1 == 1 && l2 == 1); });
+			K(2.15, "check upgrades", [&] { int l1 = 0, l2 = 0; for (const auto& e : s.director->entries()) if (e.item->name == upgrade1) { l1 += e.count == 1; l2 += e.count == 2; }
+				st.check(("3 Upgrades, A twice: " + upgrade1 + " level 1, then level 2").c_str(), l1 == 1 && l2 == 1); });
 			// 4 Squads, B Alpha, then turn, A "attack here": aimed where the crosshair is at the pick
 			static double ox = 0, oy = 0, px = 0, py = 0;
 			K(2.2, "C", [&] { ox = pick.gx; oy = pick.gy; push_char('c'); }); K(2.25, "4", [&] { push_char('4'); }); K(2.3, "b", [&] { push_char('b'); });
@@ -934,7 +951,7 @@ int main(int argc, char** argv) {
 			K(2.6, "check Esc", [&] { st.check("Esc closes the menu, and only the menu", !menu.open && captured == cap); });
 			// 5 Build, A Bunker: the footprint, a valid spot (turning until there is one), LMB
 			K(2.65, "C", [&] { push_char('c'); }); K(2.7, "5", [&] { push_char('5'); }); K(2.75, "a", [&] { push_char('a'); });
-			K(2.8, "check placing", [&] { st.check("5 Build, A: placing a Bunker at the crosshair", !menu.open && placing == UnitTypes::Terran_Bunker); });
+			K(2.8, "check placing", [&] { st.check(bwgame::format("5 Build, A: placing the race's first defence (%d) at the crosshair", (int)defence1).c_str(), !menu.open && placing == defence1 && placing != UnitTypes::None); });
 			static bool spot = false;
 			for (int i = 0; i < 18; ++i) K(2.85 + i * 0.05, "aim", [&] { xy_t<size_t> t; bool okp = placement(t); if (!spot && okp) spot = true; if (!spot) v.cam.heading = std::fmod(v.cam.heading + 20, 360.0); });
 			K(3.8, "LMB", [&] { st.check("the footprint turns green on a buildable spot", spot); push_button(SDL_BUTTON_LEFT); });
@@ -1192,7 +1209,7 @@ int main(int argc, char** argv) {
 				else if (menu.open && e.type == SDL_KEYDOWN) { if (!e.key.repeat) menu_key(e.key.keysym.sym, e.key.keysym.mod); } // keys go to the menu; key-ups still reach the held-key table
 				else if (placing != UnitTypes::None && e.type == SDL_MOUSEBUTTONDOWN && (e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_RIGHT)) {
 					if (e.button.button == SDL_BUTTON_RIGHT) { placing = UnitTypes::None; cmd.say("Cancelled"); }
-					else { xy_t<size_t> tile; if (placement(tile) && s.director) { s.director->place(placing, tile); cmd.say("Placed: an SCV will build it (after what it needs)"); placing = UnitTypes::None; } else cmd.say("Cannot build there"); } }
+					else { xy_t<size_t> tile; if (placement(tile) && s.director) { s.director->place(placing, tile); cmd.say("Placed: a worker will build it (after what it needs)"); placing = UnitTypes::None; } else cmd.say("Cannot build there"); } }
 				else if (topdown && (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEWHEEL)) td_mouse(e);
 				else if (e.type == SDL_MOUSEMOTION && input_ok) { const double z = s.r->params().fov / a.rp.fov; // zoomed in: a finer turn
 					v.cam.heading = std::fmod(v.cam.heading + e.motion.xrel * 0.15 * a.sens * z + 360.0, 360.0); v.cam.pitch = std::max(-kMaxPitch * a.rh, std::min(kMaxPitch * a.rh, v.cam.pitch - e.motion.yrel * 0.8 * a.sens)); }
@@ -1491,7 +1508,7 @@ int main(int argc, char** argv) {
 					SDL_SetRenderDrawColor(ren, 255, 220, 80, 255); SDL_RenderDrawLine(ren, ccx, cy, ccx, cy + tick * 2 + sl);
 				}
 				if (menu.open) { // the command menu: left, below the minimap; per entry its key, icon, name and cost or state
-					const auto& T = tech::terran(); const auto& es = menu.page().children; const int n = (int)es.size(), me = s.game ? s.game->owner() : 0;
+					const auto& T = my_table(); const auto& es = menu.page().children; const int n = (int)es.size(), me = s.game ? s.game->owner() : 0;
 					const Icons* ic = assets.icons(); const double k = std::max(0.75, std::min(2.0, dst.h / 800.0));
 					const int iw = ic ? (int)std::lround(ic->width() * k) : 0, ih = ic ? (int)std::lround(ic->height() * k) : 0, rowh = std::max(ih, sl) + 4;
 					struct Row { std::string key, label, detail; int icon, ramp; bool ready; }; std::vector<Row> rows;
@@ -1501,7 +1518,7 @@ int main(int argc, char** argv) {
 						if (it.page() && s.squads && menu.depth() == 2 && menu.page().label == "Squads") r.detail = bwgame::format("%d units, %s  >", s.squads->size(i), Squads::order_name(s.squads->order_of(i)));
 						if (it.page() && s.squads && s.mission && it.label == "Squad") r.detail = bwgame::format("%d units, %s  >", s.squads->size(Squads::kAlpha), Squads::order_name(s.squads->order_of(Squads::kAlpha)));
 						if (it.action == kMSupport && s.support) { int left = s.support->seconds_left(me, it.arg), c = s.support->charges(me, it.arg); r.ready = c > 0 && left == 0; r.detail = bwgame::format("x%d%s", c, left > 0 && c > 0 ? bwgame::format("  ready in %d s", left).c_str() : ""); }
-						else if ((it.action == kMProduce || it.action == kMBuild || it.action == kMExpand) && s.game) { const unit_type_t* ut = s.game->fn().get_unit_type(it.action == kMProduce ? (UnitTypes)T[(size_t)it.arg].id : it.action == kMBuild ? (UnitTypes)it.arg : UnitTypes::Terran_Command_Center); r.detail = cost(ut->mineral_cost, ut->gas_cost); }
+						else if ((it.action == kMProduce || it.action == kMBuild || it.action == kMExpand) && s.game) { const unit_type_t* ut = s.game->fn().get_unit_type(it.action == kMProduce ? (UnitTypes)T[(size_t)it.arg].id : it.action == kMBuild ? (UnitTypes)it.arg : Director::kit(my_race()).hall); r.detail = cost(ut->mineral_cost, ut->gas_cost); }
 						else if (it.action == kMResearch && s.game) { const tech::Item& item = T[(size_t)it.arg]; int lvl = next_level(item); r.ready = lvl > 0;
 							if (item.kind == tech::Kind::research) { const tech_type_t* tt = s.game->fn().get_tech_type((TechTypes)item.id); r.detail = lvl ? cost(tt->mineral_cost, tt->gas_cost) : "researched or listed"; }
 							else { const upgrade_type_t* ut = s.game->fn().get_upgrade_type((UpgradeTypes)item.id); r.detail = lvl ? bwgame::format("level %d  ", lvl) + cost(ut->mineral_cost_base + ut->mineral_cost_factor * (lvl - 1), ut->gas_cost_base + ut->gas_cost_factor * (lvl - 1)) : "last level reached or listed"; } }
