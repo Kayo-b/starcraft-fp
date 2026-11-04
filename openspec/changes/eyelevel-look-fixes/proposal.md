@@ -6,8 +6,8 @@ The user inspected three eye-level units (`--inspect`) and reported:
 - the Zergling has broken-up shapes between its legs and under its tail.
 
 Measured causes:
-- **Tank, inspect only:** inspect turns the hull to face south but leaves the turret at its spawn heading, north. The
-  turret faces backwards, its barrels over the rear.
+- **Tank, inspect only:** inspect turns the hull to face south but leaves the turret at its own heading. In the play
+  test without the fix it points 45 degrees off the hull, its barrels across the side.
 - **Tank, every unit:** a mirrored frame (a unit facing left on screen) is drawn mirrored but placed as if it were
   not, i.e. at its unmirrored offset in the sprite box. A frame that sits off its box centre lands on the wrong side.
   The tank turret's picture sits up to 7 px forward of its centre, so a tank facing left gets its turret 14 px too far
@@ -29,7 +29,7 @@ Measured causes:
   - small gaps there are closed.
   - `--visor` (the Firebat) refills red pixels inside the green visor from the visor's own greens.
   It keeps every other pixel, so the AI repaint stays.
-- **`relief_check.py --visor`** counts red pixels inside the visor.
+- **`relief_check.py --visor`** counts red pixels inside the visor's outline and fails above 3 in a frame.
 - **Reinstalled:** the Zergling, Firebat and Siege Tank hull eye-level files, cleaned, in `starcraft-data/eyelevel`. They
   are kept as `eyelevel-versions/tidy-v1`; the previous ones are `repaint-v2` (Zergling, Firebat) and `clean-v1` (hull).
 
@@ -46,7 +46,7 @@ None.
 ## Impact
 
 - **Game code:** `src/fp_render.h` (frame placement) and `src/fp_play.cpp` (inspect spawn), plus tests in
-  `src/fp_fogtest.cpp`. Golden views change where a mirrored unit stands. The simulation, protocol and recordings are
-  unchanged: inspect is single player and not recorded.
+  `src/fp_fogtest.cpp`. Golden views change where a mirrored unit stands. Protocol and recordings are unchanged.
+  Inspect is single player: its spawn and turns were never commands, and the turret's turn joins them there.
 - **Tools:** the new `tools/sprite3d/anim_tidy.py`; `relief_check.py`.
 - **Local data:** the three files in `starcraft-data/eyelevel`. They are derived from Blizzard data and never committed.

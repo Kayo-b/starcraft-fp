@@ -163,6 +163,9 @@ struct Session {
 				inspecting = true; unit_t* u = game->spawn((UnitTypes)a.inspect_type, game->start_location(game->owner()), game->owner());
 				if (!u) error("--inspect: could not place unit type %d on the start location", a.inspect_type);
 				game->fn().set_unit_heading(u, game->fn().direction_from_index(128)); inspect_id = game->fn().get_unit_id(u);
+				// a turret keeps its own heading (set_unit_heading turns one unit): turned with its hull, it stays (an idle
+				// turret steers to the hull's waypoint, here the unit's own position, which keeps a heading)
+				if (u->subunit) game->fn().set_unit_heading(u->subunit, game->fn().direction_from_index(128));
 			}
 			if (a.fps) { fps = std::make_unique<Fps>(*game, 7, a.fire_rate, a.range_pct, a.speed_pct, a.direct); if (!fps->start()) error("FPS mode: the map has no usable start location"); }
 			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
@@ -881,7 +884,10 @@ int main(int argc, char** argv) {
 			static bool eye_before;
 			K(4.1, "L", [&] { eye_before = s.r->eyelevel(); push_key(SDL_KEYDOWN, SDL_SCANCODE_L, SDLK_l); });
 			K(4.3, "check L", [&] { if (assets.eyelevel_count()) st.check("L toggles the eye-level sprites", s.r->eyelevel() != eye_before);
-			                         else st.check("L without eye-level sprites says so", cmd.msg.find("No eye-level") != std::string::npos); });
+			                         else st.check("L without eye-level sprites says so", cmd.msg.find("No eye-level") != std::string::npos);
+				unit_t* u = s.inspected(); // a turret stays turned with its hull (a Siege Tank, --inspect-unit 5)
+				if (u && u->subunit) { int hh = (int)G().fn().direction_index(u->heading), th = (int)G().fn().direction_index(u->subunit->heading);
+					st.check(bwgame::format("its turret still faces the way its hull does (%d, %d of 256)", th, hh), th == hh); } });
 			K(4.5, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
 		if (director_test) { // the production director in the sandbox: --produce marine:2 gives two Marines, at 16x speed

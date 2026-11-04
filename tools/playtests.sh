@@ -5,7 +5,8 @@
 #   tools/playtests.sh            all of them
 #   tools/playtests.sh mission    only the ones whose name contains "mission"
 #
-# Single player: replay, sandbox, fps (free movement), fps-order (order mode), inspect, director (--produce), skirmish
+# Single player: replay, sandbox, fps (free movement), fps-order (order mode), inspect (a Marine, a Siege Tank), director
+# (--produce), skirmish
 # (Terran, Protoss, Zerg, and a Protoss player against a Zerg AI), and the bundled missions that have a scripted
 # self-test (build/missions writes them into out/missions first).
 # Multiplayer: a host and a joiner on localhost play the multiplayer plan together, then the host's recording is
@@ -34,6 +35,7 @@ run sandbox --game "(2)Bottleneck"
 run fps --fps
 run fps-order --fps --fps-order-move
 run inspect --inspect
+run inspect-tank --inspect --inspect-unit 5
 run director --game "(2)Bottleneck" --produce marine:2
 run skirmish --game "(2)Bottleneck" --skirmish
 run skirmish-protoss --game "(2)Bottleneck" --skirmish --race protoss

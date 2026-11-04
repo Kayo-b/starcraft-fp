@@ -32,7 +32,7 @@
   original game draws a flipped frame at `box_w - xoff - w`, which is the same thing. Picking, overlays and the drawing
   all read `geometry`, so they stay together.
 - **Turn the turret in inspect, not in the renderer.** The renderer draws what the simulation has: a turret facing
-  backwards is a real state (a tank firing behind itself). Inspect turns `u->subunit` with the hull. Inspect is single
+  away from its hull is a real state (a tank firing behind itself). Inspect turns `u->subunit` with the hull. Inspect is single
   player and not a match, so editing the simulation directly is the same thing it already does for the hull.
 - **Clean the finished files instead of the renders.** `anim_tidy.py` decodes each directional frame of the live file.
   Where the render's mask says unsure, it applies Lurker-style tidy rules (`relief_eye.tidy`): an opening drops slivers
@@ -42,13 +42,21 @@
   tilt), DXT re-encoded by quicktex; untouched frames come back within the encoder's error.
   - Alternative: fix the carving and render again. This removes the cause, but the repaint has to be redone on
     Kaggle and the user's look starts over.
-- **The visor rule is narrow.** Visor pixels are those where green is the strongest channel and more than 25 above red,
-  with red under 150. They are grouped with a 2 px reach; the largest group's convex hull is the visor. Red pixels
-  inside it (red over green by 20) take the 5x5 mean of the visor pixels around them.
-  - Looser rules were tried. One caught the blue-grey fuel tanks; another caught a pale olive light, and painted red
-    armour green in a side view.
-  - The original's visor also has red inside its hull (its rim, about 1.9 px per frame). So the check fails on red in
-    the eye-level visor, not on a difference from the original.
+- **The visor rule is narrow.**
+  - **What counts as visor.** Pixels where green is the strongest channel and more than 25 above red, with red under
+    150. They are grouped with a 4 px reach, because the repaint splits a visor into specks. The largest group's convex
+    hull is the visor.
+  - **The refill.** Red pixels inside it (red over green by 10) take the 5x5 mean of the visor pixels around them.
+  - **Fixed outline.** The hull is fixed per frame before encoding, so refilled pixels cannot grow the visor pass
+    by pass. After encoding, frames where DXT brought red back are refilled again inside that hull, up to 4 rounds.
+  - **The check.** It counts red over green by 20, one pixel inside the decoded hull, and allows 3 per frame. A
+    4x4 block holding both the red rim and visor green cannot be encoded without some mixing.
+  - **Rejected:**
+    - looser colour rules, which caught the blue-grey fuel tanks or a pale olive light (red armour painted green);
+    - growing the visor pass by pass, which made boxes of green;
+    - counting only red pieces mostly surrounded by green, which left the red blocks the user saw.
+  - **The original's visor also has red inside its hull** (its rim crosses it: up to 28 px). So the check limits red
+    in the eye-level visor; it does not compare with the original.
 
 ## Risks / Trade-offs
 

@@ -165,7 +165,9 @@ int main(int argc, char** argv) {
 			// The hero walks up to the walkable edge (y 507 is the last walkable row; the hero is about 4 px wide); an enemy below
 			// is seen past the edge. From below (the high platform's edge at (2036,2204) over open main-level ground), an enemy
 			// as near the edge as OpenBW lets it stand shows its upper body over it.
-			aim_check(xy{3284, 503}, xy{3284, 572}, 6, "from a cliff edge the hero sees and targets an enemy below");
+			// (aimed at its back, 12 px up: 6 px up falls between its legs once a mirrored frame is placed mirrored, as OpenBW
+			// draws it; before, the art drawn on the wrong side of its position covered that point)
+			aim_check(xy{3284, 503}, xy{3284, 572}, 12, "from a cliff edge the hero sees and targets an enemy below");
 			aim_check(xy{2036, 2464}, xy{2036, 2190}, 12, "from below the hero sees and targets an enemy at the cliff edge above");
 		}
 		// Death: with no one to defend, a large wave must kill the player and alive() must report it.

@@ -241,7 +241,9 @@ One unit (a Marine; `--inspect-unit ID` for another units.dat id) stands on your
 it so you can see it from every side: for looking at its art (L switches the eye-level sprites on and off, M the 3D models).
 Mouse or A/D turn around it, W/S or the wheel move closer or farther (Shift faster), Space stops or restarts the circling, Up/Down raise
 or lower the eye (above 18 degrees looking down the original art comes back). No crosshair, marks or orders. The top line shows the
-distance, the eye height, how steeply you look down and which art is drawn. R puts the unit back.
+distance, the eye height, how steeply you look down and which art is drawn. R puts the unit back. The unit faces south, and
+a turret (the Siege Tank's, `--inspect-unit 5`; the Goliath's, 3) faces south with it. The ids are units.dat's (0 Marine,
+32 Firebat, 37 Zergling, 66 Dragoon, 103 Lurker).
 
 ### Replay and game sandbox
 - **Replay** (`--replay FILE [--start-frame N]`): watch from inside the world; no orders.
@@ -372,7 +374,13 @@ The working plan, with milestones and their status, is [`docs/PLAN.md`](docs/PLA
   the Remastered palette and lit as the game lights its models, with the original's attack glow. It walks past you
   side-on. `tools/sprite3d/turn_check.py ORIGINAL EYE` checks that a file turns, `relief_check.py ORIGINAL EYE` that it
   has no loose pieces, specks or player-coloured rim. Earlier versions (redrawn by their own depth) are kept in
-  `starcraft-data/eyelevel-versions/`.
+  `starcraft-data/eyelevel-versions/`. The Zergling, Firebat and Siege Tank hull files are cleaned by
+  `tools/sprite3d/anim_tidy.py`:
+  - **Zergling:** no fragments under its body or tail.
+  - **Firebat:** no red specks in its visor.
+  - **Tank hull:** no drips under its treads.
+
+  The repaint is kept (`eyelevel-versions/tidy-v1`).
   `fp_view --spawn TYPE,X,Y[,HEADING[,OWNER]]` (repeatable) places units for test views.
 - Turrets (the Siege Tank's, the Goliath's) are units of their own in OpenBW, drawn on their hull: the turret picture's box
   centre on the hull's box centre plus the turret offset OpenBW gives (the hull frame's turret point), turning on its own.
@@ -380,6 +388,10 @@ The working plan, with milestones and their status, is [`docs/PLAN.md`](docs/PLA
   With eye-level frames (hull and turret both) it is the hull's turret point in 3D, fitted to the table's 17 directions
   as the original art's camera saw them (the tilt kept in the hull's eye-level file), seen from 5 degrees: the Siege
   Tank's sits 13 px behind the hull's centre and 14 up.
+- A unit facing the viewer's left is drawn with the frame of its mirror direction, flipped. The frame is placed at the
+  mirror of its place in the sprite box, as the original draws it (`box_w - xoff - w`). This matters most for a turret:
+  its picture is up to 7 px ahead of its pivot (the barrels), and placed unflipped it hung 14 px off the back of a
+  tank facing left. `fp_fogtest` checks a tank and a Marine facing east and west.
 - An image without an HD file of its own is drawn from the file of the first image with the same GRP, names compared
   ignoring case as on Windows (the Lurker, image 921, is `main_920.anim`; the Command Center, 275, is `main_063.anim`).
 - Terrain: a heightfield of minitiles (8 px, `src/fp_terrain.h`). Walkable cells sit at their StarCraft level (low/mid/high, 112 px apart);
