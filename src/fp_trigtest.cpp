@@ -10,6 +10,7 @@
 #include "fp_behavior.h"
 #include "fp_squads.h"
 #include "fp_missions.h"
+#include "fp_aiscript.h"
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
@@ -166,6 +167,26 @@ int main(int argc, char** argv) {
 		    Scenario sc = base; m.write_into(sc); Run r = open_run(sc); play(r, 400);
 		    int loaded = 0; for (unit_t& u : r.g->st().player_units[7]) if (u.unit_type->id == UnitTypes::Terran_Bunker) for (unit_t* c : r.g->fn().loaded_units(&u)) { (void)c; ++loaded; }
 		    check(loaded == 2, bwgame::format("EnBk loads both Marines inside the Bunker (%d loaded)", loaded).c_str()); } }
+		// 4d. CampaignAi attached to Mission: real aiscript.bin script runs with no unsupported warning, deterministic hashes;
+		// unknown script id ('XXXX') is still reported.
+		{ AiScriptBin bin; bin.load_dir(data_dir);
+		  auto run_cai = [&](uint32_t sid, std::vector<uint32_t>* hashes) {
+		    chk::MissionMap m; m.players[0] = {kHuman, kTerran, 0}; m.players[7] = {kComputer, kZerg, 1};
+		    m.units.push_back({Marine, ax, ay, 0}); m.units.push_back({(int)UnitTypes::Zerg_Hatchery, bx, by, 7});
+		    auto& t = m.trigger({7}); t.conditions.push_back({kAlways}); t.actions.push_back({kAiScript, 0, 0, 0, 0, 0, (int)sid});
+		    Scenario sc = base; m.write_into(sc); Run r = open_run(sc);
+		    CampaignAi cai(*r.g, bin, r.m.get());
+		    std::vector<std::string> uns = r.m->unsupported();
+		    for (int i = 0; i < 300; ++i) { r.g->step(); cai.tick(); if (hashes) hashes->push_back(r.g->state_hash()); }
+		    return std::pair<bool, std::vector<std::string>>{cai.active(7), uns};
+		  };
+		  std::vector<uint32_t> h1, h2;
+		  auto [act1, uns1] = run_cai(AiScriptBin::fourcc("Ter3"), &h1);
+		  auto [act2, uns2] = run_cai(AiScriptBin::fourcc("Ter3"), &h2);
+		  check(act1 && uns1.empty() && act2 && h1 == h2 && h1.size() == 300, "CampaignAi attached to Mission runs 'Ter3' with no unsupported warning and deterministic hashes (300 frames)");
+		  auto [actx, unsx] = run_cai(AiScriptBin::fourcc("XXXX"), nullptr);
+		  std::string repx; for (auto& s : unsx) repx += s;
+		  check(!actx && unsx.size() == 1 && repx.find("XXXX") != std::string::npos, "an unknown AI script id ('XXXX') is still reported as unsupported: " + repx); }
 
 		// 5. The parity set: every map ends in Victory in our engine.
 		auto maps = parity_maps(base, ax, ay, bx, by);

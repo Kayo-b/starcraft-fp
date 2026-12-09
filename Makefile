@@ -2,7 +2,7 @@
 OPENBW_DIR ?= ../starcraft-data/openbw
 CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O2 -w -I$(OPENBW_DIR) -Isrc
-HDRS := src/dir_loader.h src/fp_assets.h src/fp_terrain.h src/fp_m3.h src/fp_models.h src/fp_render.h src/fp_topdown.h src/fp_net.h src/fp_replay.h src/fp_game.h src/fp_fps.h src/fp_weapon.h src/fp_feedback.h src/fp_chk.h src/fp_mission.h src/fp_parity.h src/fp_support.h src/fp_behavior.h src/fp_missions.h src/fp_techtree.h src/fp_director.h src/fp_squads.h src/fp_menu.h src/fp_icons.h src/fp_ai.h
+HDRS := src/dir_loader.h src/fp_assets.h src/fp_terrain.h src/fp_m3.h src/fp_models.h src/fp_render.h src/fp_topdown.h src/fp_net.h src/fp_replay.h src/fp_game.h src/fp_fps.h src/fp_weapon.h src/fp_feedback.h src/fp_chk.h src/fp_mission.h src/fp_parity.h src/fp_support.h src/fp_behavior.h src/fp_missions.h src/fp_techtree.h src/fp_director.h src/fp_squads.h src/fp_menu.h src/fp_icons.h src/fp_ai.h src/fp_aiscript.h
 SDL_LIBS = $(shell pkg-config --cflags --libs sdl2 SDL2_ttf libpng vorbisfile)
 
 all: build/fp_view build/fp_play build/fp_gametest build/fp_fpstest build/fp_fogtest build/fp_topdowntest build/fp_nettest build/fp_assettest build/fp_terraintest build/terrain_survey build/m3_probe build/fp_trigtest build/parity_maps build/missions build/fp_dirtest build/fp_aitest

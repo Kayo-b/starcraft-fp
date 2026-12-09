@@ -70,8 +70,14 @@ public:
 	std::string location_name(int id) const { return id >= 1 && id <= (int)loc_names_.size() ? loc_names_[id - 1] : std::string(); }
 	int location_id(const std::string& name) const { for (size_t i = 0; i < loc_names_.size(); ++i) if (loc_names_[i] == name) return (int)i + 1; return 0; }
 	std::string string(int id) const { return id >= 1 && id <= (int)strings_.size() ? strings_[id - 1] : std::string(); }
-	// The enemy behaviour's state (fp_behavior.h), hashed with the mission's.
+	// The enemy behaviour's state (fp_behavior.h) and campaign AI's state (fp_aiscript.h), hashed with the mission's.
 	std::function<uint32_t()> behavior_hash;
+	std::function<uint32_t()> ai_hash;
+	// Campaign/melee AI scripts (fp_aiscript.h): scripts known to CampaignAi are delegated here and not reported unsupported.
+	void set_ai_scripts(std::function<bool(uint32_t)> can_run, std::function<void(int, uint32_t, xy, rect)> on_run, std::function<uint32_t()> hash_fn = nullptr) {
+		can_run_script_ = std::move(can_run); on_ai_script_ = std::move(on_run); ai_hash = std::move(hash_fn);
+		report_unsupported();
+	}
 	// A unit about to be removed by the first-person layer (support units leaving): its going is no death (as Remove Unit).
 	void forget(unit_t* u) { removed_.insert(fn().get_unit_id(u).raw_value); }
 	// Comment actions as they run (change 3's fp: directives): the player whose trigger ran it, and the text.
@@ -102,6 +108,8 @@ private:
 	struct Alive { int type, owner; };
 	std::unordered_map<uint32_t, Alive> alive_;
 	std::set<uint32_t> removed_;
+	std::function<bool(uint32_t)> can_run_script_;
+	std::function<void(int, uint32_t, xy, rect)> on_ai_script_;
 
 	state& st() { return g_.st(); }
 	state_functions& fn() { return g_.fn(); }
@@ -595,7 +603,7 @@ private:
 			if (best) fn().set_unit_order(best, fn().get_order_type(Orders::CastRecall), sa.pt);
 			break; }
 		case fourcc("ClrC"): case fourcc("VluA"): break; // town-AI hints: accepted until campaign AI (row 9.2)
-		default: break;
+		default: if (on_ai_script_) on_ai_script_(owner, id, sa.pt, sa.area); break;
 		}
 	}
 	void tick_ai_scripts() {
@@ -682,7 +690,7 @@ private:
 		for (int i = 0; i < 8; ++i) for (auto& rt : running_[i]) {
 			for (const auto& c : rt.t->conditions) { if (c.type == 0) break; if (!conds.count(c.type)) seen.insert(std::string("condition ") + (c.type < 24 ? cname[c.type] : ("#" + std::to_string(c.type)).c_str())); }
 			for (const auto& a : rt.t->actions) { if (a.type == 0) break; if (!acts.count(a.type)) seen.insert(std::string("action ") + (a.type < 58 ? aname[a.type] : ("#" + std::to_string(a.type)).c_str()));
-				if ((a.type == chk::kAiScript || a.type == chk::kAiScriptAt) && !is_utility_script(a.group2_n)) {
+				if ((a.type == chk::kAiScript || a.type == chk::kAiScriptAt) && !is_utility_script(a.group2_n) && !(can_run_script_ && can_run_script_(a.group2_n))) {
 					char id[5] = {(char)(a.group2_n & 0xff), (char)(a.group2_n >> 8 & 0xff), (char)(a.group2_n >> 16 & 0xff), (char)(a.group2_n >> 24), 0}; seen.insert(std::string("AI script '") + id + "' (no AI yet)"); } }
 		}
 		unsupported_.assign(seen.begin(), seen.end());
@@ -701,6 +709,7 @@ private:
 		add((uint32_t)junkyard_.size()); for (uint32_t uid : junkyard_) add(uid);
 		for (int i = 0; i < 8; ++i) for (auto& rt : running_[i]) { add(rt.flags); add(rt.index); }
 		if (behavior_hash) add(behavior_hash());
+		if (ai_hash) add(ai_hash());
 		return v;
 	}
 };

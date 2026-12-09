@@ -29,6 +29,8 @@ public:
 	~Behavior() { if (s_) s_->extra = nullptr; m_.behavior_hash = nullptr; }
 	Behavior(const Behavior&) = delete; Behavior& operator=(const Behavior&) = delete;
 
+	// Players controlled by CampaignAi (fp_aiscript.h) are skipped here so stealth behaviour does not fight script squads.
+	std::function<bool(int)> ignore_player;
 	// The HUD's indicator: an enemy has seen, heard or been hit by the hero in the last 3 s.
 	bool detected() const { return g_.frame() - last_sensed_ <= kDetectedFrames; }
 	// Tests.
@@ -116,9 +118,9 @@ private:
 	}
 	// New units of computer players get a post; dead ones are dropped.
 	void adopt(int now) {
-		for (auto it = units_.begin(); it != units_.end();) { unit_t* e = g_.fn().get_unit(unit_id((uint16_t)it->first)); if (!e || g_.fn().unit_dying(e)) it = units_.erase(it); else ++it; }
+		for (auto it = units_.begin(); it != units_.end();) { unit_t* e = g_.fn().get_unit(unit_id((uint16_t)it->first)); if (!e || g_.fn().unit_dying(e) || (ignore_player && ignore_player(e->owner))) it = units_.erase(it); else ++it; }
 		for (int p = 0; p < 8; ++p) {
-			if (g_.st().players[p].controller != player_t::controller_computer_game) continue;
+			if (g_.st().players[p].controller != player_t::controller_computer_game || (ignore_player && ignore_player(p))) continue;
 			for (unit_t& u : g_.st().player_units[p]) {
 				if (!eligible(&u)) continue; uint32_t i = id(&u); if (units_.count(i)) continue;
 				U n; n.post = u.sprite->position; n.life = (int)u.hp.raw_value + (int)u.shield_points.raw_value;
