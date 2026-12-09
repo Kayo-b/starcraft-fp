@@ -48,9 +48,12 @@ public:
 		if (bank >= 2 || data.size() < 4) return false;
 		uint32_t tbl = u32(data, 0); if (tbl < 4 || tbl > data.size()) return false;
 		banks_[bank] = data;
-		for (size_t pos = tbl; pos + 16 <= data.size(); pos += 16) {
+		// aiscript.bin uses 16-byte entries (id, offset, string, flags); bwscript.bin uses 8-byte entries (id, offset).
+		const size_t stride = (bank == 1) ? 8 : 16;
+		for (size_t pos = tbl; pos + stride <= data.size(); pos += stride) {
 			uint32_t id = u32(data, pos); if (id == 0) break;
-			uint32_t off = u32(data, pos + 4), str = u32(data, pos + 8), flags = u32(data, pos + 12);
+			uint32_t off = u32(data, pos + 4);
+			uint32_t str = stride >= 12 ? u32(data, pos + 8) : 0, flags = stride >= 16 ? u32(data, pos + 12) : 0;
 			if (off > 0 && off < tbl && off <= 0xffffu) index_[id] = {bank, (uint16_t)off, str, flags};
 		}
 		return true;

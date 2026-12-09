@@ -40,13 +40,15 @@ public:
 		state& st = g_.st();
 		for (auto& l : st.running_triggers) l.clear(); // OpenBW's loop runs nothing from now on
 		for (const auto& t : st.game->triggers) for (int i = 0; i < 8; ++i) {
-			if (!in_game(i)) continue;
+			if (!runs_triggers(i)) continue;
 			int f = st.players[i].force;
 			if (!t.enabled[i] && !(f >= 1 && f <= 4 && t.enabled.at(17 + f)) && !t.enabled[17]) continue;
 			running_[i].push_back({&t, (int)t.execution_flags, 0, {}});
 		}
 		for (int i = 0; i < 12; ++i) { wait_ms_[i] = -1; waiting_[i] = false; }
 		for (int i = 0; i < 8; ++i) if (g_.rescue_mask() & (1u << i)) enable_rescue_passive(i);
+		// Rescue units already standing beside the player at mission start (e.g. Artanis in bw-protoss05, Duran in bw-zerg07, Protoss base in bw-zerg08).
+		while (tick_rescue_passive()) {}
 		report_unsupported();
 		snapshot_alive();
 		g_.set_after_frame([this] { after_frame(); });
@@ -116,6 +118,50 @@ private:
 	state& st() { return g_.st(); }
 	state_functions& fn() { return g_.fn(); }
 	bool in_game(int i) { int c = st().players[i].controller; return (c == player_t::controller_occupied || c == player_t::controller_computer_game) && st().players[i].victory_state == 0; }
+	// Neutral and Rescue Passive slots (OWNR 7 and 3) also execute triggers in original campaigns (intro cutscenes, dropships).
+	bool runs_triggers(int i) { int c = st().players[i].controller; return (c == player_t::controller_occupied || c == player_t::controller_computer_game || c == player_t::controller_neutral || c == player_t::controller_rescue_passive) && st().players[i].victory_state == 0; }
+	// CHK MRGN elevation_flags: bits 0..2 exclude low/med/high GROUND, bits 3..5 exclude low/med/high AIR.
+	// (OpenBW's unit_is_at_elevation_flags has air and ground swapped, which breaks ground-only/air-only campaign locations.)
+	bool unit_at_elevation(const unit_t* u, int elevation_flags) const {
+		int gh = fn_c().get_ground_height_at(u->sprite->position);
+		if (fn_c().u_flying(u)) {
+			if (gh == 0) return (elevation_flags & 0x08) == 0;
+			if (gh == 1) return (elevation_flags & 0x10) == 0;
+			if (gh == 2) return (elevation_flags & 0x20) == 0;
+		} else {
+			if (gh == 0) return (elevation_flags & 0x01) == 0;
+			if (gh == 1) return (elevation_flags & 0x02) == 0;
+			if (gh == 2) return (elevation_flags & 0x04) == 0;
+		}
+		return true;
+	}
+	state_functions::bring_unit_counters bring_count(const bwgame::location& loc) {
+		state_functions::bring_unit_counters r{};
+		std::function<void(const unit_t*)> add_completed = [&](const unit_t* u) {
+			++r.completed_unit_counts[u->owner][u->unit_type->id];
+			if (fn().unit_provides_space(u)) for (const unit_t* n : fn().loaded_units(u)) add_completed(n);
+			if (fn().unit_is_carrier(u)) r.completed_unit_counts[u->owner][UnitTypes::Protoss_Interceptor] += u->carrier.inside_count;
+			else if (fn().unit_is_reaver(u)) r.completed_unit_counts[u->owner][UnitTypes::Protoss_Reaver] += u->carrier.inside_count;
+			if (fn().ut_worker(u) && u->worker.powerup) {
+				if (fn().unit_is(u->worker.powerup, UnitTypes::Powerup_Flag)) add_completed(u->worker.powerup);
+				else ++r.completed_unit_counts[u->owner][u->worker.powerup->unit_type->id];
+			}
+			if (fn().unit_is(u, UnitTypes::Terran_Nuclear_Silo) && u->building.silo.ready) ++r.completed_unit_counts[u->owner][UnitTypes::Terran_Nuclear_Missile];
+			if (u->unit_type->group_flags & GroupFlags::Factory) ++r.completed_factory_counts[u->owner];
+			if (u->unit_type->group_flags & GroupFlags::Men) ++r.completed_non_building_counts[u->owner];
+			else if (u->unit_type->group_flags & GroupFlags::Building) ++r.completed_building_counts[u->owner];
+		};
+		for (const unit_t* u : fn().find_units(loc.area)) {
+			if (fn().ut_turret(u) || !unit_at_elevation(u, loc.elevation_flags)) continue;
+			++r.unit_counts[u->owner][u->unit_type->id];
+			if (u->unit_type->group_flags & GroupFlags::Factory) ++r.factory_counts[u->owner];
+			if (u->unit_type->group_flags & GroupFlags::Men) ++r.non_building_counts[u->owner];
+			else if (u->unit_type->group_flags & GroupFlags::Building) ++r.building_counts[u->owner];
+			else if (fn().unit_is_egg(u)) ++r.non_building_counts[u->owner];
+			if (fn().u_completed(u)) add_completed(u);
+		}
+		return r;
+	}
 
 	void read_strings(const chk::Scenario& sc0) {
 		chk::Scenario sc = sc0;
@@ -139,12 +185,15 @@ private:
 		std::array<int, 12> victory{}; for (int i = 0; i < 12; ++i) victory[i] = st().players[i].victory_state;
 		bool ran = false, draw = false;
 		for (int i = 0; i < 8; ++i) {
-			if (!in_game(i)) continue;
+			if (!runs_triggers(i)) continue;
 			for (auto& rt : running_[i]) {
 				if (rt.flags & 8) continue;
 				bool now = true;
-				if (~rt.flags & 1) for (const auto& c : rt.t->conditions) { if (c.type == 0) break; if (c.flags & 2) continue; if (!condition(c, i)) { now = false; break; } }
-				if (now) { rt.index = 0; execute(i, rt, victory, draw); ran = true; }
+				if (~rt.flags & 1) {
+					for (const auto& c : rt.t->conditions) { if (c.type == 0) break; if (c.flags & 2) continue; if (!condition(c, i)) { now = false; break; } }
+					if (now) rt.index = 0;
+				}
+				if (now) { execute(i, rt, victory, draw); ran = true; }
 			}
 		}
 		if (!ran) return;
@@ -199,7 +248,7 @@ private:
 		case chk::kCountdown: return countdown_ >= 0 && compare(c.num_n, countdown_, (int)c.count_n);
 		case chk::kCommand: return compare(c.num_n, unit_count(st(), owner, c.group, c.unit_id, c.num_n != chk::kAtMost), (int)c.count_n);
 		case chk::kBring: { if (c.location < 1 || c.location > st().locations.size()) return false;
-			auto counts = fn().trigger_bring_count(st().locations[c.location - 1]);
+			auto counts = bring_count(st().locations[c.location - 1]);
 			return compare(c.num_n, unit_count(counts, owner, c.group, c.unit_id, c.num_n != chk::kAtMost), (int)c.count_n); }
 		case chk::kAccumulate: { int r = 0; for (int p : fn().trigger_players(owner, c.group)) { if (p >= 8) continue; if (c.extra_n == 0 || c.extra_n == 2) r += st().current_minerals[p]; if (c.extra_n == 1 || c.extra_n == 2) r += st().current_gas[p]; } return compare(c.num_n, r, (int)c.count_n); }
 		case chk::kKill: return compare(c.num_n, table_sum(kills_, owner, c.group, c.unit_id), (int)c.count_n);
@@ -211,7 +260,7 @@ private:
 		// the current player against every other player in the game: strictly more or fewer (a tie holds for nobody)
 		case chk::kCommandMost: case chk::kCommandLeast: return ranks(owner, c.type == chk::kCommandMost, [&](int p) { return unit_count(st(), p, p, c.unit_id, true); });
 		case chk::kCommandMostAt: case chk::kCommandLeastAt: { if (c.location < 1 || c.location > st().locations.size()) return false;
-			auto counts = fn().trigger_bring_count(st().locations[c.location - 1]);
+			auto counts = bring_count(st().locations[c.location - 1]);
 			return ranks(owner, c.type == chk::kCommandMostAt, [&](int p) { return unit_count(counts, p, p, c.unit_id, true); }); }
 		case chk::kMostKills: case chk::kLeastKills: return ranks(owner, c.type == chk::kMostKills, [&](int p) { return table_sum(kills_, p, p, c.unit_id); });
 		case chk::kHighestScore: case chk::kLowestScore: return ranks(owner, c.type == chk::kHighestScore, [&](int p) { return score(p, c.extra_n); });
@@ -255,7 +304,7 @@ private:
 		const bwgame::location& loc = st().locations[where - 1];
 		for (unit_t* u : fn().find_units(loc.area)) {
 			if (fn().ut_turret(u) || fn().unit_dying(u) || fn().ut_powerup(u)) continue;
-			if (!fn().unit_is_at_elevation_flags(u, loc.elevation_flags)) continue;
+			if (!unit_at_elevation(u, loc.elevation_flags)) continue;
 			if (!fn().trigger_players_pred(owner, group, u->owner) || !type_in((int)u->unit_type->id, uid)) continue;
 			r.push_back(u); if (count > 0 && (int)r.size() >= count) break;
 		}
@@ -610,6 +659,33 @@ private:
 		default: if (on_ai_script_) on_ai_script_(owner, id, sa.pt, sa.area); break;
 		}
 	}
+	bool tick_rescue_passive() {
+		bool rescued = false;
+		for (int r = 0; r < 8; ++r) {
+			if (!rescue_passive_[r]) continue;
+			std::vector<std::pair<unit_t*, int>> give;
+			for (unit_t& u : st().player_units[r]) {
+				if (fn().unit_dying(&u) || fn().us_hidden(&u) || fn().ut_turret(&u) || fn().ut_powerup(&u) || fn().ut_resource(&u) || is_spell_marker(&u)) continue;
+				rect box{u.sprite->position - xy{128, 128}, u.sprite->position + xy{128, 128}};
+				int rescuer = -1;
+				for (unit_t* n : fn().find_units_noexpand(box)) {
+					if (n->owner >= 8 || st().players[n->owner].controller != player_t::controller_occupied) continue;
+					if (fn().unit_dying(n) || fn().us_hidden(n) || fn().ut_turret(n) || fn().ut_powerup(n) || is_spell_marker(n)) continue;
+					rescuer = n->owner; break;
+				}
+				if (rescuer >= 0) give.push_back({&u, rescuer});
+			}
+			for (auto [u, to] : give) {
+				if (fn().unit_provides_space(u)) {
+					std::vector<unit_t*> cargo; for (unit_t* c : fn().loaded_units(u)) cargo.push_back(c);
+					for (unit_t* c : cargo) fn().trigger_give_unit_to(c, to);
+				}
+				fn().trigger_give_unit_to(u, to);
+				rescued = true;
+			}
+		}
+		return rescued;
+	}
 	void tick_ai_scripts() {
 		if (!pending_patrol_.empty()) {
 			auto todo = std::move(pending_patrol_); pending_patrol_.clear();
@@ -617,36 +693,13 @@ private:
 				if (!has_generic_target_[pp.owner]) continue;
 				xy to = generic_target_[pp.owner];
 				for (unit_t* u : fn().find_units(pp.area)) {
-					if (u->owner != pp.owner || !movable_unit(u) || !fn().unit_is_at_elevation_flags(u, pp.elevation)) continue;
+					if (u->owner != pp.owner || !movable_unit(u) || !unit_at_elevation(u, pp.elevation)) continue;
 					issue_move_order(u, Orders::Patrol, to);
 				}
 			}
 		}
 		const int f = st().current_frame;
-		if (f % 8 == 0) {
-			for (int r = 0; r < 8; ++r) {
-				if (!rescue_passive_[r]) continue;
-				std::vector<std::pair<unit_t*, int>> give;
-				for (unit_t& u : st().player_units[r]) {
-					if (fn().unit_dying(&u) || fn().us_hidden(&u) || fn().ut_turret(&u) || fn().ut_powerup(&u) || fn().ut_resource(&u) || is_spell_marker(&u)) continue;
-					rect box{u.sprite->position - xy{96, 96}, u.sprite->position + xy{96, 96}};
-					int rescuer = -1;
-					for (unit_t* n : fn().find_units_noexpand(box)) {
-						if (n->owner >= 8 || st().players[n->owner].controller != player_t::controller_occupied) continue;
-						if (fn().unit_dying(n) || fn().us_hidden(n) || fn().ut_turret(n) || fn().ut_powerup(n) || is_spell_marker(n)) continue;
-						rescuer = n->owner; break;
-					}
-					if (rescuer >= 0) give.push_back({&u, rescuer});
-				}
-				for (auto [u, to] : give) {
-					if (fn().unit_provides_space(u)) {
-						std::vector<unit_t*> cargo; for (unit_t* c : fn().loaded_units(u)) cargo.push_back(c);
-						for (unit_t* c : cargo) fn().trigger_give_unit_to(c, to);
-					}
-					fn().trigger_give_unit_to(u, to);
-				}
-			}
-		}
+		if (f % 8 == 0) tick_rescue_passive();
 		if (f % 30 == 0) {
 			for (int p = 0; p < 8; ++p) if (suicide_[p]) {
 				for (unit_t& u : st().player_units[p]) if (movable_unit(&u) && is_idle_unit(&u)) order_suicide_unit(&u, suicide_[p]);
@@ -724,7 +777,12 @@ private:
 // true in campaign mode and no non-worker armed ground unit exists, a spawned race hero near the player's base/start).
 inline unit_t* mission_hero(Game& g, const Mission& m, bool allow_spawn = false) {
 	state_functions& fn = g.fn();
-	auto armed = [&](unit_t* u) { return !fn.ut_building(u) && !fn.u_flying(u) && !fn.ut_turret(u) && u->unit_type->ground_weapon.operator->() != nullptr && !fn.unit_dying(u) && !fn.us_hidden(u); };
+	auto armed = [&](unit_t* u) {
+		if (fn.ut_building(u) || fn.u_flying(u) || fn.ut_turret(u) || !u->unit_type->ground_weapon.operator->() || fn.unit_dying(u) || fn.us_hidden(u)) return false;
+		// Exclude suicide units and burrow-only attackers (unplayable as a free-movement FPS hero).
+		UnitTypes id = u->unit_type->id;
+		return id != UnitTypes::Zerg_Infested_Terran && id != UnitTypes::Terran_Vulture_Spider_Mine && id != UnitTypes::Protoss_Scarab && id != UnitTypes::Zerg_Lurker;
+	};
 	if (int id = m.location_id("FP Hero")) {
 		const bwgame::location& loc = g.st().locations.at(id - 1);
 		for (unit_t* u : fn.find_units(loc.area)) if (u->owner == g.owner() && armed(u)) return u;
@@ -735,6 +793,7 @@ inline unit_t* mission_hero(Game& g, const Mission& m, bool allow_spawn = false)
 		return best;
 	};
 	if (unit_t* u = pick([&](unit_t* u) { return fn.ut_hero(u); })) return u;
+	if (unit_t* u = pick([&](unit_t* u) { return !fn.ut_worker(u) && u->unit_type->ground_weapon->max_range > 32; })) return u;
 	if (unit_t* u = pick([&](unit_t* u) { return !fn.ut_worker(u); })) return u;
 	if (allow_spawn) {
 		int me = g.owner(); race_t r = g.st().players[me].race;

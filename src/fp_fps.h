@@ -91,6 +91,7 @@ public:
 	}
 	bool mission() const { return mission_; }
 	bool respawning() const { return versus_ || mission_respawn_; }
+	void set_respawn(bool on) { mission_respawn_ = on; }
 	// Single player (fp_ai.h): player `slot`'s hero fights like any StarCraft unit (no trigger to hold), driven by OpenBW.
 	void set_free(int slot) { if (slot >= 0 && slot < 8) heroes_[slot].trigger = kTriggerFree; }
 	// The mission hero's kit (fp_support.h directives): fire rate, range and damage in percent of its weapon's data, for its
@@ -519,12 +520,14 @@ private:
 		if (!u) return nullptr;
 		reset_mover(heroes_[s], u);
 		// Hero weapon tuning: fire rate and range are scaled on the hero's own weapon entries (used by no other unit), once per
-		// weapon. OpenBW's attack logic and weapon_max_range() read these values, so everything downstream follows.
-		for (const weapon_type_t* cw : {u->unit_type->ground_weapon.operator->(), u->unit_type->air_weapon.operator->()}) if (weapon_type_t* w = const_cast<weapon_type_t*>(cw)) {
-			if (!tuned_[(size_t)w->id]) {
-				tuned_[(size_t)w->id] = true;
-				w->cooldown = std::max(1, w->cooldown * 100 / fire_rate_);
-				w->max_range = std::max(32u, (unsigned)((uint64_t)w->max_range * range_pct_ / 100));
+		// weapon. In mission direct mode, range() and cooldown_of() already apply range_pct_ / fire_rate_, so skip mutating here.
+		if (!(mission_ && direct_)) {
+			for (const weapon_type_t* cw : {u->unit_type->ground_weapon.operator->(), u->unit_type->air_weapon.operator->()}) if (weapon_type_t* w = const_cast<weapon_type_t*>(cw)) {
+				if (!tuned_[(size_t)w->id]) {
+					tuned_[(size_t)w->id] = true;
+					w->cooldown = std::max(1, w->cooldown * 100 / fire_rate_);
+					w->max_range = std::max(32u, (unsigned)((uint64_t)w->max_range * range_pct_ / 100));
+				}
 			}
 		}
 		// Movement speed: scale the hero's runtime flingy_top_speed (what movement actually reads). Hero flingies have a

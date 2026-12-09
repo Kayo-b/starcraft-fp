@@ -94,14 +94,18 @@ public:
 		// "user select" by setup time and throws on Rescue Passive units, so rescue slots are recorded in rescue_mask_
 		// and rewritten in-memory to computer slots for OpenBW while Mission runs their passive/rescue behaviour.
 		std::array<int, 12> side; side.fill(5);
+		bool has_forc = false;
 		rescue_mask_ = 0;
 		std::vector<uint8_t> patched;
 		{ fp::chk::Scenario sc = chk ? fp::chk::Scenario::parse(chk->data(), chk->size()) : fp::chk::Scenario::from_map(map);
 		  if (auto* sd = sc.find("SIDE")) for (size_t i = 0; i < 12 && i < sd->size(); ++i) side[i] = (*sd)[i];
+		  if (auto* fc = sc.find("FORC")) has_forc = fc->size() >= 8;
 		  if (auto* ow = sc.find("OWNR")) for (size_t i = 0; i < 8 && i < ow->size(); ++i) if ((*ow)[i] == fp::chk::kRescue) { rescue_mask_ |= (uint8_t)(1u << i); (*ow)[i] = fp::chk::kComputer; }
 		  if (rescue_mask_) patched = sc.bytes(); }
 		auto setup = [&]() {
 			load.setup_info.victory_condition = 0; load.setup_info.starting_units = 0; load.setup_info.tournament_mode = 0;
+			// CHK FORC stores 0-based force indices (0..3), whereas OpenBW's trigger_players_pred, alliance setup and Mission expect 1..4.
+			if (has_forc) for (int i = 0; i < 8; ++i) st.players[i].force = st.players[i].force < 4 ? st.players[i].force + 1 : 0;
 			for (int i = 0; i < 8; ++i) {
 				int c = st.players[i].controller;
 				if (c == player_t::controller_open || c == player_t::controller_occupied) {
@@ -126,6 +130,28 @@ public:
 		else if (chk) { std::vector<uint8_t> data(*chk); load.load_map_data(data.data(), data.size(), setup, true); }
 		else load.load_map_file(map, setup, true);
 		if (human < 0) error("the map has no human player slot for you");
+		// Standard StarCraft UMS initial alliances (OpenBW only initializes self and slot 11):
+		//  - Neutral and Rescue Passive slots start neutral (non-hostile) to everyone.
+		//  - Computer players start allied with each other unless a trigger sets them to Enemy.
+		//  - Forces with the Allies flag (0x02) ally their members (0x04: allied victory), and Shared Vision (0x08) shares vision.
+		for (int a = 0; a < 8; ++a) {
+			int ca = st.players[a].controller;
+			bool neut_a = ca == player_t::controller_neutral || (rescue_mask_ & (1u << a)) != 0;
+			if (neut_a) for (int b = 0; b < 12; ++b) { st.alliances[a][b] = 1; st.alliances[b][a] = 1; }
+			for (int b = 0; b < 8; ++b) {
+				if (a == b) continue;
+				int cb = st.players[b].controller;
+				bool neut_b = cb == player_t::controller_neutral || (rescue_mask_ & (1u << b)) != 0;
+				if (!neut_a && !neut_b && ca == player_t::controller_computer_game && cb == player_t::controller_computer_game)
+					st.alliances[a][b] = 1;
+				int fa = st.players[a].force;
+				if (fa >= 1 && fa <= 4 && fa == st.players[b].force) {
+					uint8_t fl = st.game->forces[fa - 1].flags;
+					if (fl & 2) st.alliances[a][b] = (fl & 4) ? 2 : 1;
+					if (fl & 8) st.shared_vision[a] |= (1u << b);
+				}
+			}
+		}
 		owner_ = human; enemy_ = other >= 0 ? other : (human == 0 ? 1 : 0); map_crc_ = chk ? 0 : file_crc(map); captured(map, "", "");
 		action_st_ = std::make_unique<action_state>();
 		own_act_ = std::make_unique<action_functions>(st, *action_st_); act_ = own_act_.get();

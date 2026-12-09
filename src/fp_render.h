@@ -639,6 +639,8 @@ private:
 		for (size_t i = 0; i < units_.size(); ++i) {
 			if (hide && units_[i].ptr == hide) continue;
 			double rx = units_[i].x - cam.x, ry = units_[i].y - cam.y;
+			// In first-person hero view, hide friendly non-building units standing right on top of the camera so squadmates don't block the viewport.
+			if (hide && units_[i].owner == hide->owner && units_[i].src && !fn_.ut_building(units_[i].src) && rx * rx + ry * ry < 20.0 * 20.0) continue;
 			double depth = rx * v.dirx + ry * v.diry, lateral = rx * (-v.diry) + ry * v.dirx;
 			if (depth < 4) continue;
 			if (units_[i].turret_of >= 0) depth -= 1e-3; // a turret draws over its hull
