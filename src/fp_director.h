@@ -69,6 +69,30 @@ public:
 	void remove(size_t i) { if (i < entries_.size()) entries_.erase(entries_.begin() + (long)i); }
 	// Adds an entry at the top of the list: first to be funded.
 	bool add_front(const std::string& name, int count = 1, bool maintain = false, int squad = 2) { if (!add(name, count, maintain, squad)) return false; std::rotate(entries_.begin(), entries_.end() - 1, entries_.end()); return true; }
+	// Merge or raise a goal by tech kind and id (for CampaignAi): updates an existing entry's count/maintain/squad in place
+	// so repeated script instructions do not duplicate entries.
+	bool set_goal(tech::Kind kind, int id, int count, bool maintain, int squad = 2, bool front = false) {
+		const tech::Item* it = tech::find(kind, id); if (!it || count < 1 || tech::race_of(it) != k_.race) return false;
+		count = std::min(99, count);
+		for (size_t i = 0; i < entries_.size(); ++i) {
+			if (entries_[i].item != it) continue;
+			entries_[i].count = std::max(entries_[i].count, count);
+			if (maintain && it->kind == tech::Kind::unit) entries_[i].maintain = true;
+			if (squad == 1) entries_[i].squad = 1; // promote to attack squad
+			if (front && i > 0) std::rotate(entries_.begin(), entries_.begin() + (long)i, entries_.begin() + (long)i + 1);
+			return true;
+		}
+		if (front) return add_front(it->name, count, maintain, squad);
+		return add(it->name, count, maintain, squad);
+	}
+	// Cap automatic worker training (-1: automatic worker_target(); >= 0: fixed target, for defaultbuild_off scripts).
+	void set_worker_cap(int cap) { worker_cap_ = cap; }
+	int worker_cap() const { return worker_cap_; }
+	bool has_pending_upgrades() {
+		for (const auto& e : entries_) if (e.item->kind == tech::Kind::research || e.item->kind == tech::Kind::upgrade) return true;
+		for (unit_t& u : mine()) if (!fn().unit_dying(&u) && (u.building.researching_type || u.building.upgrading_type)) return true;
+		return false;
+	}
 	void raise(size_t i) { if (i > 0 && i < entries_.size()) std::swap(entries_[i], entries_[i - 1]); }
 	const std::vector<Entry>& entries() const { return entries_; }
 	// A defence the player placed by hand on `tile` (its top-left): its requirements first, then a worker builds it there.
@@ -98,6 +122,8 @@ public:
 		minerals_ = g_.st().current_minerals[me_]; gas_ = g_.st().current_gas[me_];
 		issued_ = false; std::vector<unit_t*> sel = g_.selection_of(me_);
 		track(now);
+		// Reserve minerals and gas for workers currently walking to place a planned building (OpenBW deducts cost on arrival).
+		for (const auto& p : plans_) { const unit_type_t* ut = type(p.type); minerals_ = std::max(0, minerals_ - ut->mineral_cost); gas_ = std::max(0, gas_ - ut->gas_cost); }
 		workers_to_work(now);
 		bool supply_wait = supply(now); // supply due but not affordable yet: the money is kept for it
 		if (!supply_wait) train_workers(now);
@@ -132,6 +158,7 @@ private:
 	// Zerg larvae are shared: while a list entry waits for one (larva_wanted_, from the last pass), Drones and the list
 	// take turns (larvae given to each since it began waiting).
 	bool larva_wanted_ = false; int drone_turns_ = 0, list_turns_ = 0;
+	int worker_cap_ = -1; // -1: automatic worker_target()
 
 	state_functions& fn() { return g_.fn(); }
 	decltype(std::declval<state&>().player_units[0])& mine() { return g_.st().player_units[me_]; }
@@ -190,11 +217,14 @@ private:
 		for (unit_t& w : mine()) { if (w.unit_type->id != k_.worker || !completed(&w) || !idle(&w) || taken(&w) || busy_.count(uid(&w))) continue;
 			unit_t* m = nearest_mineral(w.sprite->position); if (!m) continue;
 			order_select(&w); g_.smart_as(me_, m->sprite->position, m); busy_[uid(&w)] = now + 48; }
-		// gas buildings: three workers each
+		// gas buildings: up to three workers each (counting any worker already harvesting gas, e.g. the Refinery's builder)
+		auto gassing = [](unit_t* w) { Orders o = w->order_type->id; return o == Orders::MoveToGas || o == Orders::WaitForGas || o == Orders::HarvestGas || o == Orders::ReturnGas; };
+		const size_t gas_want = (size_t)std::min(3, std::max(1, workers() / 2));
 		for (unit_t& r : mine()) { if (r.unit_type->id != k_.gas || !completed(&r)) continue;
 			auto& set = gas_workers_[uid(&r)];
 			for (auto it = set.begin(); it != set.end();) { unit_t* w = by_id(*it); if (!w || fn().unit_dying(w) || w->unit_type->id != k_.worker) it = set.erase(it); else ++it; }
-			while (set.size() < 3) { unit_t* best = nullptr; for (unit_t& w : mine()) if (w.unit_type->id == k_.worker && completed(&w) && mining(&w) && !taken(&w) && !in_gas(uid(&w)) && (!best || d2(w.sprite->position, r.sprite->position) < d2(best->sprite->position, r.sprite->position))) best = &w;
+			for (unit_t& w : mine()) if (w.unit_type->id == k_.worker && completed(&w) && gassing(&w) && !in_gas(uid(&w)) && d2(w.sprite->position, r.sprite->position) < 400 * 400) set.insert(uid(&w));
+			while (set.size() < gas_want) { unit_t* best = nullptr; for (unit_t& w : mine()) if (w.unit_type->id == k_.worker && completed(&w) && mining(&w) && !taken(&w) && !in_gas(uid(&w)) && (!best || d2(w.sprite->position, r.sprite->position) < d2(best->sprite->position, r.sprite->position))) best = &w;
 				if (!best) break; order_select(best); g_.smart_as(me_, r.sprite->position, &r); set.insert(uid(best)); busy_[uid(best)] = now + 48; } }
 	}
 	bool in_gas(uint32_t w) { for (auto& [r, s] : gas_workers_) if (s.count(w)) return true; return false; }
@@ -206,7 +236,7 @@ private:
 		return std::min(60, fields * 5 / 2 + 3 * gas);
 	}
 	void train_workers(int now) {
-		int have_n = count(k_.worker, false) + in_production(k_.worker), want = worker_target();
+		int have_n = count(k_.worker, false) + in_production(k_.worker), want = worker_cap_ >= 0 ? worker_cap_ : worker_target();
 		const int cost = type(k_.worker)->mineral_cost;
 		if (zerg()) { // a larva at a time becomes a Drone; while the list waits for larvae, every other one
 			if (!larva_wanted_) drone_turns_ = list_turns_ = 0;
@@ -342,7 +372,19 @@ private:
 			if (need <= 0) { e.status = "being made"; return kWait; }
 			const unit_type_t* ut = fn().get_unit_type((UnitTypes)it.id);
 			if (how == tech::Make::place || how == tech::Make::morph_building || how == tech::Make::addon) { // a building as the goal
-				if (!ensure((UnitTypes)it.id, now, why) && count((UnitTypes)it.id, false) < count_type(it.id) + need) { e.status = why; } return kWait; }
+				const UnitTypes bt = (UnitTypes)it.id;
+				int in_prog = (planned(bt) ? 1 : 0) + (morphing_into(bt) ? 1 : 0);
+				if (need <= in_prog) { e.status = std::string("building ") + nice(bt); return kWait; }
+				for (UnitTypes n : it.needs) if (!ensure(n, now, why)) { e.status = why; return kWait; }
+				if (ut->gas_cost > 0 && !gas_ok(now, why)) { e.status = why; return kWait; }
+				if (powered(bt) && have(k_.supply, true) == 0) { if (!ensure(k_.supply, now, why)) { e.status = why; return kWait; } }
+				if ((how == tech::Make::addon || how == tech::Make::morph_building) && !ensure(it.at, now, why)) { e.status = why; return kWait; }
+				if (minerals_ < ut->mineral_cost || gas_ < ut->gas_cost) return short_of(ut->mineral_cost, e);
+				bool ok = how == tech::Make::addon ? build_addon(bt, it.at, now)
+				        : how == tech::Make::morph_building ? morph_building(bt, it.at, now)
+				        : build(bt, now);
+				e.status = ok ? (std::string("building ") + nice(bt)) : (std::string("needs ") + nice(bt));
+				return ok ? kProduced : kWait; }
 			for (UnitTypes n : it.needs) if (!ensure(n, now, why)) { e.status = why; return kWait; }
 			if (it.tech != TechTypes::None && !ensure_tech(it.tech, now, why)) { e.status = why; return kWait; }
 			if (how == tech::Make::larva) { if (!ensure(k_.hall, now, why)) { e.status = why; return kWait; } }
