@@ -30,6 +30,15 @@ public:
 		load_file(1, data_dir + "/scripts/bwscript.bin"); // optional: Brood War campaign scripts (PB1A..ZB0F)
 		return ok;
 	}
+	// Load Brood War campaign scripts directly from the local install's BrooDat.mpq (when not extracted in DATA_DIR).
+	bool load_broodat(const std::string& install_dir) {
+		if (!banks_[1].empty() || install_dir.empty()) return !banks_[1].empty();
+		try {
+			bwgame::data_loading::mpq_file<> mpq(install_dir + "/BrooDat.mpq");
+			bwgame::a_vector<uint8_t> d; mpq(d, "scripts\\bwscript.bin");
+			return load_bytes(1, std::vector<uint8_t>(d.begin(), d.end()));
+		} catch (...) { return false; }
+	}
 	bool load_file(uint8_t bank, const std::string& path) {
 		std::ifstream f(path, std::ios::binary); if (!f) return false;
 		std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), {});

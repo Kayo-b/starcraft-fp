@@ -46,6 +46,10 @@ run mission-ghost --game "out/missions/fp outpost raid.scm" --mission
 run mission-raynor --game "out/missions/fp raynor's raiders.scm" --mission
 run mission-fenix --game "out/missions/fp fenix's vanguard.scm" --mission
 run mission-hunter-killer --game "out/missions/fp hunter killer.scm" --mission
+SC_DIR="${SC_DIR:-$HOME/.wine/drive_c/GOG Games/Starcraft}"
+if [[ -f "$SC_DIR/StarCraft.mpq" ]]; then
+	run campaign-t1 --campaign terran01 --install "$SC_DIR" --progress "$logs/campaign_progress.txt"
+fi
 
 # multiplayer: both games at once, then the recording the host wrote
 if [[ -z "$filter" || "multiplayer" == *"$filter"* || "host" == *"$filter"* || "watch" == *"$filter"* ]]; then

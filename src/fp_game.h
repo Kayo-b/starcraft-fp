@@ -33,7 +33,7 @@ public:
 	// Custom message channels (first byte of a custom command).
 	enum : uint8_t { kChanGame = 1, kChanFps = 2, kChanCmd = 3 };
 	enum : uint8_t { kHello = 1, kHash = 2 };
-	static constexpr int kProtocol = 15;  // bump when commands, the lobby or the simulation-side code change incompatibly
+	static constexpr int kProtocol = 16;  // bump when commands, the lobby or the simulation-side code change incompatibly
 	// Every frame each game sends a hash of its state; the other compares it with its own for that frame (kept for the
 	// last kHashRing frames). OpenBW's own check (sync.h, every 32 frames) drops the connection on a mismatch; this one
 	// comes first and says why.
@@ -90,11 +90,16 @@ public:
 		state& st = player_->st();
 		game_load_functions load(st);
 		int human = -1, other = -1;
-		// The races the map sets (SIDE): OpenBW has made every open and computer slot "user select" by the time the setup
-		// runs, so they are read here; a fixed race (Zerg, Terran, Protoss) is kept, user select and random become Terran.
+		// The races the map sets (SIDE) and any Rescue Passive slots (OWNR == 3): OpenBW makes open/computer slots
+		// "user select" by setup time and throws on Rescue Passive units, so rescue slots are recorded in rescue_mask_
+		// and rewritten in-memory to computer slots for OpenBW while Mission runs their passive/rescue behaviour.
 		std::array<int, 12> side; side.fill(5);
+		rescue_mask_ = 0;
+		std::vector<uint8_t> patched;
 		{ fp::chk::Scenario sc = chk ? fp::chk::Scenario::parse(chk->data(), chk->size()) : fp::chk::Scenario::from_map(map);
-		  if (auto* sd = sc.find("SIDE")) for (size_t i = 0; i < 12 && i < sd->size(); ++i) side[i] = (*sd)[i]; }
+		  if (auto* sd = sc.find("SIDE")) for (size_t i = 0; i < 12 && i < sd->size(); ++i) side[i] = (*sd)[i];
+		  if (auto* ow = sc.find("OWNR")) for (size_t i = 0; i < 8 && i < ow->size(); ++i) if ((*ow)[i] == fp::chk::kRescue) { rescue_mask_ |= (uint8_t)(1u << i); (*ow)[i] = fp::chk::kComputer; }
+		  if (rescue_mask_) patched = sc.bytes(); }
 		auto setup = [&]() {
 			load.setup_info.victory_condition = 0; load.setup_info.starting_units = 0; load.setup_info.tournament_mode = 0;
 			for (int i = 0; i < 8; ++i) {
@@ -103,18 +108,22 @@ public:
 					if (human < 0) { human = i; st.players[i].controller = player_t::controller_occupied; }
 					else st.players[i].controller = player_t::controller_closed;
 				} else if (c == player_t::controller_computer || c == player_t::controller_computer_game) {
-					st.players[i].controller = player_t::controller_computer_game; if (other < 0) other = i;
+					st.players[i].controller = player_t::controller_computer_game; if (other < 0 && !(rescue_mask_ & (1u << i))) other = i;
 				}
 				if (st.players[i].controller == player_t::controller_occupied || st.players[i].controller == player_t::controller_computer_game)
 					st.players[i].race = side[i] >= 0 && side[i] <= 2 ? (race_t)side[i] : race_t::terran;
 			}
 			st.lcg_rand_state = seed;
-			// Computer players act through triggers and fp_behavior.h only (OpenBW has no AI): their units idle as a human
-			// player's do (OpenBW stops with an error on the AI's idle order, "ComputerAI", which some unit types use).
-			for (auto& t : const_cast<game_state&>(*st.game).unit_types.vec) t.computer_ai_idle = t.human_ai_idle;
+			// Computer players act through triggers, fp_aiscript.h and fp_behavior.h (OpenBW has no AI): their units idle
+			// as a human player's do, and flag 0x800 (mission carryable powerups) is cleared so OpenBW does not abort.
+			for (auto& t : const_cast<game_state&>(*st.game).unit_types.vec) {
+				t.computer_ai_idle = t.human_ai_idle;
+				t.flags = (unit_type_t::flags_t)((uint32_t)t.flags & ~0x800u);
+			}
 			capture(3);
 		};
-		if (chk) { std::vector<uint8_t> data(*chk); load.load_map_data(data.data(), data.size(), setup, true); }
+		if (!patched.empty()) load.load_map_data(patched.data(), patched.size(), setup, true);
+		else if (chk) { std::vector<uint8_t> data(*chk); load.load_map_data(data.data(), data.size(), setup, true); }
 		else load.load_map_file(map, setup, true);
 		if (human < 0) error("the map has no human player slot for you");
 		owner_ = human; enemy_ = other >= 0 ? other : (human == 0 ? 1 : 0); map_crc_ = chk ? 0 : file_crc(map); captured(map, "", "");
@@ -200,6 +209,7 @@ public:
 	int command_frame() { return frame() + (net_ ? net_->latency() + (net_->announced() ? 1 : 0) : 1); }
 	int owner() const { return owner_; }
 	int enemy() const { return enemy_; }
+	uint8_t rescue_mask() const { return rescue_mask_; } // mission slots whose OWNR was Rescue Passive (handled by Mission)
 	state& st() { return player_->st(); }
 	state_functions& fn() { return player_->funcs(); }
 	action_functions& act() { return *act_; }
@@ -342,7 +352,7 @@ public:
 
 private:
 	void reset() { leave(); after_frame_ = nullptr; hash_mission_ = nullptr; net_.reset(); own_act_.reset(); act_ = nullptr; action_st_.reset(); player_.reset(); failure_.clear(); desync_frame_ = -1; sel_.clear(); sel_frame_ = -1000; hashes_ = {};
-		play_.reset(); play_pos_ = 0; left_noted_ = false; setup_ = {}; }
+		play_.reset(); play_pos_ = 0; left_noted_ = false; setup_ = {}; rescue_mask_ = 0; }
 	int uid(unit_t* u) { return u ? (int)fn().get_unit_id(u).raw_value : 0; }
 	bool select_units(unit_t* const* us, size_t n, bool add) {
 		ActionWriter w; w.u8(add ? 10 : 9).u8((int)n);
@@ -423,7 +433,7 @@ private:
 	std::unique_ptr<action_functions> own_act_; // single player
 	std::unique_ptr<Net> net_;                  // two-player game: its sync functions are act_
 	action_functions* act_ = nullptr;
-	int owner_ = 0, enemy_ = 1;
+	int owner_ = 0, enemy_ = 1; uint8_t rescue_mask_ = 0;
 	std::function<void(int, data_loading::data_reader_le&)> fps_handler_;
 	std::function<void()> before_step_;
 	std::function<uint32_t()> hash_extra_, hash_mission_;

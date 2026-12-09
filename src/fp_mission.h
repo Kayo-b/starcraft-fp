@@ -46,6 +46,7 @@ public:
 			running_[i].push_back({&t, (int)t.execution_flags, 0, {}});
 		}
 		for (int i = 0; i < 12; ++i) { wait_ms_[i] = -1; waiting_[i] = false; }
+		for (int i = 0; i < 8; ++i) if (g_.rescue_mask() & (1u << i)) enable_rescue_passive(i);
 		report_unsupported();
 		snapshot_alive();
 		g_.set_after_frame([this] { after_frame(); });
@@ -59,6 +60,7 @@ public:
 	const std::vector<Message>& messages() const { return messages_; } // shown to the local player, oldest first
 	const std::string& objectives() const { return objectives_; }
 	int objectives_frame() const { return objectives_frame_; }
+	const std::string& next_scenario() const { return next_scenario_; } // Set Next Scenario target (campaign progression)
 	int countdown() const { return countdown_; }         // seconds; < 0: not set
 	bool countdown_paused() const { return timer_paused_; }
 	bool switch_set(int i) const { return i >= 0 && i < 256 && switches_[i]; }
@@ -102,7 +104,7 @@ private:
 	std::set<uint32_t> junkyard_;                    // JYDg wandering unit ids
 	int countdown_ = -1; bool timer_paused_ = false;
 	End end_ = End::none;
-	std::vector<Message> messages_; std::string objectives_; int objectives_frame_ = -1;
+	std::vector<Message> messages_; std::string objectives_, next_scenario_; int objectives_frame_ = -1;
 	std::vector<std::string> unsupported_, strings_, loc_names_;
 	std::vector<Ping> pings_;
 	struct Alive { int type, owner; };
@@ -298,7 +300,8 @@ private:
 		case chk::kUnpauseTimer: timer_paused_ = false; return true;
 		case chk::kPing: { xy c = centre((int)a.location); pings_.push_back({c.x, c.y, st().current_frame}); return true; }
 		case chk::kComment: if (on_comment) on_comment(owner, string((int)a.string_index)); return true;
-		case chk::kCenterView: case chk::kPlayWav: case chk::kPortrait: case chk::kMute: case chk::kUnmute: case chk::kNextScenario:
+		case chk::kNextScenario: next_scenario_ = plain(string((int)a.string_index)); return true;
+		case chk::kCenterView: case chk::kPlayWav: case chk::kPortrait: case chk::kMute: case chk::kUnmute:
 		case chk::kLeaderControl: case chk::kLeaderControlAt: case chk::kLeaderResources: case chk::kLeaderKills: case chk::kLeaderPoints:
 		case chk::kLeaderComputers: case chk::kLeaderGoalControl: case chk::kLeaderGoalControlAt: case chk::kLeaderGoalResources:
 		case chk::kLeaderGoalKills: case chk::kLeaderGoalPoints: case chk::kLeaderGreed: return true;
@@ -474,6 +477,15 @@ private:
 			}
 		}
 	}
+	void enable_rescue_passive(int owner) {
+		rescue_passive_[owner] = true; suicide_[owner] = 0;
+		for (int p = 0; p < 12; ++p) { st().alliances[owner][p] = 1; st().alliances[p][owner] = 1; }
+		for (int p = 0; p < 8; ++p) if (p != owner) { clear_attacks_against(p, owner); clear_attacks_against(owner, p); }
+		for (unit_t& u : st().player_units[owner]) {
+			junkyard_.erase(fn().get_unit_id(&u).raw_value);
+			if (movable_unit(&u)) fn().set_unit_order(&u, u.unit_type->return_to_idle);
+		}
+	}
 	void run_ai_script(int owner, const trigger::action& a) {
 		const uint32_t id = a.group2_n;
 		if ((id & 0xffffffu) == 0x69562bu && (id >> 24) >= '0' && (id >> 24) <= '7') { st().shared_vision[(id >> 24) - '0'] |= 1u << owner; return; } // +Vi0..+Vi7
@@ -495,15 +507,7 @@ private:
 			suicide_[owner] = mode;
 			for (unit_t& u : st().player_units[owner]) if (movable_unit(&u)) order_suicide_unit(&u, mode);
 			break; }
-		case fourcc("Rscu"): {
-			rescue_passive_[owner] = true; suicide_[owner] = 0;
-			for (int p = 0; p < 12; ++p) { st().alliances[owner][p] = 1; st().alliances[p][owner] = 1; }
-			for (int p = 0; p < 8; ++p) if (p != owner) { clear_attacks_against(p, owner); clear_attacks_against(owner, p); }
-			for (unit_t& u : st().player_units[owner]) {
-				junkyard_.erase(fn().get_unit_id(&u).raw_value);
-				if (movable_unit(&u)) fn().set_unit_order(&u, u.unit_type->return_to_idle);
-			}
-			break; }
+		case fourcc("Rscu"): enable_rescue_passive(owner); break;
 		case fourcc("Enmy"): case fourcc("Ally"): {
 			const int val = id == fourcc("Ally") ? 1 : 0;
 			std::set<int> affected;
@@ -707,6 +711,7 @@ private:
 		add((uint32_t)pending_patrol_.size());
 		for (const auto& pp : pending_patrol_) { add(pp.owner); add(pp.area.from.x); add(pp.area.from.y); add(pp.area.to.x); add(pp.area.to.y); add(pp.elevation); }
 		add((uint32_t)junkyard_.size()); for (uint32_t uid : junkyard_) add(uid);
+		for (unsigned char c : next_scenario_) add(c);
 		for (int i = 0; i < 8; ++i) for (auto& rt : running_[i]) { add(rt.flags); add(rt.index); }
 		if (behavior_hash) add(behavior_hash());
 		if (ai_hash) add(ai_hash());
@@ -714,17 +719,33 @@ private:
 	}
 };
 
-// The mission's hero: the local player's unit standing in a location named "FP Hero", or else the player's first ground
-// unit with a ground weapon, in map order (the order the map created them). nullptr if the map gives the player none.
-inline unit_t* mission_hero(Game& g, const Mission& m) {
-	state_functions& fn = g.fn(); unit_t* best = nullptr;
-	auto armed = [&](unit_t* u) { return !fn.ut_building(u) && !fn.u_flying(u) && !fn.ut_turret(u) && u->unit_type->ground_weapon.operator->() != nullptr && !fn.unit_dying(u); };
+// The mission's hero: the local player's unit standing in a location named "FP Hero", else the first armed ground
+// story hero (ut_hero), else the first non-worker armed ground combat unit, else a worker (or, when allow_spawn is
+// true in campaign mode and no non-worker armed ground unit exists, a spawned race hero near the player's base/start).
+inline unit_t* mission_hero(Game& g, const Mission& m, bool allow_spawn = false) {
+	state_functions& fn = g.fn();
+	auto armed = [&](unit_t* u) { return !fn.ut_building(u) && !fn.u_flying(u) && !fn.ut_turret(u) && u->unit_type->ground_weapon.operator->() != nullptr && !fn.unit_dying(u) && !fn.us_hidden(u); };
 	if (int id = m.location_id("FP Hero")) {
 		const bwgame::location& loc = g.st().locations.at(id - 1);
 		for (unit_t* u : fn.find_units(loc.area)) if (u->owner == g.owner() && armed(u)) return u;
 	}
-	for (unit_t& u : g.st().player_units[g.owner()]) if (armed(&u) && (!best || fn.get_unit_id(&u).raw_value < fn.get_unit_id(best).raw_value)) best = &u;
-	return best;
+	auto pick = [&](const std::function<bool(unit_t*)>& pred) -> unit_t* {
+		unit_t* best = nullptr;
+		for (unit_t& u : g.st().player_units[g.owner()]) if (armed(&u) && pred(&u) && (!best || fn.get_unit_id(&u).raw_value < fn.get_unit_id(best).raw_value)) best = &u;
+		return best;
+	};
+	if (unit_t* u = pick([&](unit_t* u) { return fn.ut_hero(u); })) return u;
+	if (unit_t* u = pick([&](unit_t* u) { return !fn.ut_worker(u); })) return u;
+	if (allow_spawn) {
+		int me = g.owner(); race_t r = g.st().players[me].race;
+		UnitTypes ht = r == race_t::protoss ? UnitTypes::Hero_Fenix_Zealot : r == race_t::zerg ? UnitTypes::Hero_Hunter_Killer : UnitTypes::Hero_Jim_Raynor_Marine;
+		xy at = g.start_location(me);
+		for (unit_t& u : g.st().player_units[me]) if (fn.ut_resource_depot(&u) && !fn.unit_dying(&u)) { at = u.sprite->position; break; }
+		if (at.x == 0 && at.y == 0) for (unit_t& u : g.st().player_units[me]) if (!fn.unit_dying(&u) && !fn.us_hidden(&u)) { at = u.sprite->position; break; }
+		if (at.x == 0 && at.y == 0) at = {(int)g.st().game->map_width / 2, (int)g.st().game->map_height / 2};
+		if (unit_t* u = g.spawn(ht, at, me)) return u;
+	}
+	return pick([](unit_t*) { return true; });
 }
 
 } // namespace fp
