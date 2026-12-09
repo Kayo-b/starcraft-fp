@@ -84,13 +84,13 @@ int main(int argc, char** argv) {
 
 		// 4. Unsupported kinds are reported once and skipped; the rest of the trigger runs.
 		{ chk::MissionMap m; m.players[0] = {kHuman, kTerran, 0}; m.players[7] = {kComputer, kZerg, 1};
-		  // Run AI Script with a script that is not shared vision ('Rscu', twice: listed once), and the briefing-only condition Mission Briefing
-		  auto& t = m.trigger({0}); t.conditions.push_back({kAlways}); t.actions.push_back({kAiScript, 0, 0, 0, 0, 0, 0x75637352}); t.actions.push_back({kAiScript, 0, 0, 0, 0, 0, 0x75637352}); t.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 2, 0, kSetSwitchOn});
+		  // Run AI Script with a town/melee script ('TMCu', twice: listed once), and the briefing-only condition Mission Briefing
+		  auto& t = m.trigger({0}); t.conditions.push_back({kAlways}); t.actions.push_back({kAiScript, 0, 0, 0, 0, 0, 0x75434d54}); t.actions.push_back({kAiScript, 0, 0, 0, 0, 0, 0x75434d54}); t.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 2, 0, kSetSwitchOn});
 		  auto& u = m.trigger({0}); u.conditions.push_back({kMissionBriefing, 0, 0, 0, 0, kAtLeast});  u.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 3, 0, kSetSwitchOn});
 		  auto& v = m.trigger({0}); v.conditions.push_back({kAlways}); v.actions.push_back({kCenterView}); v.actions.push_back({kPauseGame}); v.actions.push_back({kUnpauseGame}); v.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 4, 0, kSetSwitchOn});
 		  Scenario sc = base; m.write_into(sc); Run r = open_run(sc); play(r, 40);
 		  std::string rep; for (auto& s : r.m->unsupported()) rep += (rep.empty() ? "" : "; ") + s;
-		  check(r.m->unsupported().size() == 2 && rep.find("Rscu") != std::string::npos && rep.find("Mission Briefing") != std::string::npos, "unsupported kinds are listed once at load: " + rep);
+		  check(r.m->unsupported().size() == 2 && rep.find("TMCu") != std::string::npos && rep.find("Mission Briefing") != std::string::npos, "unsupported kinds are listed once at load: " + rep);
 		  check(r.m->switch_set(2) && !r.m->switch_set(3) && r.m->switch_set(4), "the map plays: an unsupported action is skipped, an unsupported condition is false, Center View and Pause / Unpause Game do nothing and are not reported"); }
 		// 4b. Modify Unit Hangar Count: a Carrier armed, and launching them.
 		{ chk::MissionMap m; m.players[0] = {kHuman, kProtoss, 0}; m.players[7] = {kComputer, kZerg, 1};
@@ -108,6 +108,65 @@ int main(int argc, char** argv) {
 		  if (carrier && z) { fn.set_unit_order(carrier, fn.get_order_type(Orders::CarrierAttack), z); for (int i = 0; i < 240; ++i) { r.g->step(); out = std::max(out, (int)carrier->carrier.outside_count); } }
 		  check(out > 0, bwgame::format("and launches them when it attacks (%d out at once)", out).c_str()); }
 
+		// 4c. Trigger utility AI scripts not covered directly by SC1 .scm parity maps: shared vision on/off (+Vi/-Vi),
+		// SuiR, HaHe, DWHe (Brood War Corsair), StPt-before-StTg ordering, Bunker occupancy check, ClrC/VluA, and determinism.
+		{ auto fcc = [](const char s[5]) -> int { return (int)((uint32_t)(uint8_t)s[0] | ((uint32_t)(uint8_t)s[1] << 8) | ((uint32_t)(uint8_t)s[2] << 16) | ((uint32_t)(uint8_t)s[3] << 24)); };
+		  // Shared vision on (+Vi7) and off (-Vi7), plus ClrC and VluA accepted without warning
+		  { chk::MissionMap m; m.players[0] = {kHuman, kTerran, 0}; m.players[7] = {kComputer, kZerg, 1};
+		    int A = m.loc("A", ax - 48, ay - 48, ax + 48, ay + 48);
+		    auto& t1 = m.trigger({0}); t1.conditions.push_back({kAlways}); t1.actions.push_back({kAiScript, 0, 0, 0, 0, 0, fcc("+Vi7")});
+		    t1.actions.push_back({kAiScript, 0, 0, 0, 0, 0, fcc("ClrC")}); t1.actions.push_back({kAiScriptAt, A, 0, 0, 0, 0, fcc("VluA")});
+		    auto& t2 = m.trigger({0}); t2.conditions.push_back({kElapsed, 0, 0, 3, 0, kAtLeast}); t2.actions.push_back({kAiScript, 0, 0, 0, 0, 0, fcc("-Vi7")});
+		    Scenario sc = base; m.write_into(sc); Run r = open_run(sc);
+		    play(r, 10); bool on = (r.g->st().shared_vision[7] & 1u) != 0;
+		    play(r, 80); bool off = (r.g->st().shared_vision[7] & 1u) == 0;
+		    check(on && off && r.m->unsupported().empty(), "shared vision +Vi7 / -Vi7 toggles vision and ClrC / VluA are accepted without warning"); }
+		  // SuiR (random suicide) and HaHe (harass)
+		  { chk::MissionMap m; m.players[0] = {kHuman, kTerran, 0}; m.players[7] = {kComputer, kZerg, 1};
+		    m.units.push_back({Marine, ax, ay, 0}); m.units.push_back({Zergling, bx, by, 7, 1});
+		    auto& t = m.trigger({7}); t.conditions.push_back({kAlways}); t.actions.push_back({kAiScript, 0, 0, 0, 0, 0, fcc("SuiR")});
+		    Scenario sc = base; m.write_into(sc); Run r = open_run(sc); play(r, 400);
+		    check(r.m->deaths(7, Zergling) >= 1, "SuiR sends player 8's Zergling to attack player 1"); }
+		  { chk::MissionMap m; m.players[0] = {kHuman, kTerran, 0}; m.players[7] = {kComputer, kZerg, 1};
+		    int A = m.loc("A", ax - 48, ay - 48, ax + 48, ay + 48);
+		    m.units.push_back({Marine, ax, ay, 0}); m.units.push_back({Zergling, bx, by, 7, 1});
+		    auto& t = m.trigger({7}); t.conditions.push_back({kAlways}); t.actions.push_back({kAiScriptAt, A, 0, 0, 0, 0, fcc("HaHe")});
+		    Scenario sc = base; m.write_into(sc); Run r = open_run(sc); play(r, 400);
+		    check(r.m->deaths(7, Zergling) >= 1, "HaHe sends player 8's combat units to attack-move to the location"); }
+		  // DWHe (Brood War Corsair casts Disruption Web) and trainable Dark Templar (61) with MvTe
+		  { chk::MissionMap m; m.players[0] = {kHuman, kTerran, 0}; m.players[7] = {kComputer, kProtoss, 1};
+		    int B = m.loc("B", bx - 48, by - 48, bx + 48, by + 48);
+		    m.units.push_back({(int)UnitTypes::Protoss_Corsair, ax, ay, 7});
+		    m.units.push_back({(int)UnitTypes::Protoss_Dark_Templar, ax, ay, 7});
+		    auto& t = m.trigger({7}); t.conditions.push_back({kAlways});
+		    t.actions.push_back({kAiScriptAt, B, 0, 0, 0, 0, fcc("DWHe")});
+		    t.actions.push_back({kAiScriptAt, B, 0, 0, 0, 0, fcc("MvTe")});
+		    Scenario sc = base; m.write_into(sc); Run r = open_run(sc);
+		    int webs = 0; bool dt_at_b = false;
+		    for (int i = 0; i < 400; ++i) { r.g->step();
+		      webs = std::max(webs, (int)r.g->st().unit_counts[11][UnitTypes::Spell_Disruption_Web]);
+		      for (unit_t& u : r.g->st().player_units[7]) if (u.unit_type->id == UnitTypes::Protoss_Dark_Templar && std::hypot(u.sprite->position.x - bx, u.sprite->position.y - by) < 48) dt_at_b = true; }
+		    check(webs >= 1 && dt_at_b, bwgame::format("DWHe casts Disruption Web (%d) and MvTe moves trainable Dark Templars (61) to B", webs).c_str()); }
+		  // StPt listed BEFORE StTg in the same trigger still patrols to B (aiscript.bin wait 1 semantics)
+		  { chk::MissionMap m; m.players[0] = {kHuman, kTerran, 0}; m.players[7] = {kComputer, kTerran, 1};
+		    int A = m.loc("A", ax - 48, ay - 48, ax + 48, ay + 48), B = m.loc("B", bx - 48, by - 48, bx + 48, by + 48);
+		    m.units.push_back({Marine, ax, ay, 7});
+		    auto& t = m.trigger({7}); t.conditions.push_back({kAlways});
+		    t.actions.push_back({kAiScriptAt, A, 0, 0, 0, 0, fcc("StPt")});
+		    t.actions.push_back({kAiScriptAt, B, 0, 0, 0, 0, fcc("StTg")});
+		    Scenario sc = base; m.write_into(sc); Run r = open_run(sc); play(r, 10);
+		    bool patrolling = false; for (unit_t& u : r.g->st().player_units[7]) if (u.order_type->id == Orders::Patrol) patrolling = true;
+		    check(patrolling, "StPt followed by StTg in the same trigger still starts patrolling to B"); }
+		  // EnBk actually loads Marines inside the Bunker (and spreads across two bunkers if needed)
+		  { chk::MissionMap m; m.players[0] = {kHuman, kTerran, 0}; m.players[7] = {kComputer, kTerran, 1};
+		    int A = m.loc("A", ax - 48, ay - 48, ax + 48, ay + 48);
+		    m.units.push_back({Marine, ax - 16, ay, 7}); m.units.push_back({Marine, ax + 16, ay, 7});
+		    m.units.push_back({(int)UnitTypes::Terran_Bunker, bx, by, 7});
+		    auto& t = m.trigger({7}); t.conditions.push_back({kAlways}); t.actions.push_back({kAiScriptAt, A, 0, 0, 0, 0, fcc("EnBk")});
+		    Scenario sc = base; m.write_into(sc); Run r = open_run(sc); play(r, 400);
+		    int loaded = 0; for (unit_t& u : r.g->st().player_units[7]) if (u.unit_type->id == UnitTypes::Terran_Bunker) for (unit_t* c : r.g->fn().loaded_units(&u)) { (void)c; ++loaded; }
+		    check(loaded == 2, bwgame::format("EnBk loads both Marines inside the Bunker (%d loaded)", loaded).c_str()); } }
+
 		// 5. The parity set: every map ends in Victory in our engine.
 		auto maps = parity_maps(base, ax, ay, bx, by);
 		for (auto& pm : maps) {
@@ -123,11 +182,11 @@ int main(int argc, char** argv) {
 			      "parity " + pm.id + ": " + pm.what + " -> " + end_name(e) + extra);
 		}
 
-		// 6. Determinism: two runs of a parity map hold the same state on every frame.
-		{ for (auto& pm : maps) if (pm.id == "create-order") {
+		// 6. Determinism: two runs of a parity map (and an AI-script map using RNG) hold the same state on every frame.
+		{ for (auto& pm : maps) if (pm.id == "create-order" || pm.id == "ai-junkyard") {
 			Run a = open_run(pm.sc), b = open_run(pm.sc); std::vector<uint32_t> ha, hb; // the game goes on after the result too
 			for (int i = 0; i < 300; ++i) { a.g->step(); ha.push_back(a.g->state_hash()); b.g->step(); hb.push_back(b.g->state_hash()); }
-			check(!ha.empty() && ha == hb, bwgame::format("two runs of the create-order map agree on all %d frames' state hashes", (int)ha.size()).c_str()); } }
+			check(!ha.empty() && ha == hb, bwgame::format("two runs of %s agree on all %d frames' state hashes", pm.id.c_str(), (int)ha.size()).c_str()); } }
 		// 7. Support (fp_support.h): directives, the kit, stim, the three calls, their charges and cooldowns.
 		auto support_run = [&](std::vector<uint32_t>* hashes) {
 			chk::MissionMap m; m.players[0] = {kHuman, kTerran, 0}; m.players[7] = {kComputer, kZerg, 1};
