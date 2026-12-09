@@ -13,6 +13,7 @@ Status: **prototype v0.4**. First-person view over OpenBW state with Remastered 
     ./run.sh                          # watch the bundled demo replay from inside the world (starts at frame 6000)
     ./run.sh --fps                    # FPS wave mode on GAME_MAP, free movement: walk and shoot at the same time
     ./run.sh --fps --fps-order-move   # FPS wave mode with StarCraft move orders instead (the hero stands still to shoot)
+    ./run.sh --campaign terran        # play the original StarCraft / Brood War campaigns in first person (--list-campaigns)
     ./run.sh --game MAP --mission     # a Use Map Settings map played in first person: its triggers, you as one hero
     ./run.sh --game MAP --skirmish    # your hero and base against the AI: the production director, three squads, the command menu
     ./run.sh --game MAP               # live RTS-style sandbox: possess a unit, give orders
@@ -123,6 +124,21 @@ shots, not to the map's other units of its type. The fog of war is on.
   (Victory when a trigger behaves as our engine says, Defeat on a timeout). By default they go into the 1.16.1 install's
   `Maps/fp-parity/`. `fp_trigtest` plays them headless (all
   Victory); playing them in the real game is by hand, see [`docs/PARITY.md`](docs/PARITY.md). They hold Blizzard terrain: local only.
+
+### Campaigns (`--campaign NAME[:N]|MISSION`, `--list-campaigns`)
+The original StarCraft and Brood War campaigns played in first person (`src/fp_campaign.h`), loaded directly from your local
+install's `StarCraft.mpq`, `BroodWar.mpq` and `BrooDat.mpq` (`--install DIR`, or `SC_DIR` in `run.sh`; never committed).
+- **Episodes**: `terran`, `zerg`, `protoss`, `bw-protoss`, `bw-terran`, `bw-zerg`. `--campaign terran` starts or resumes at the
+  next unfinished playable mission; `--campaign terran:3` or `--campaign bw-terran05b` jumps straight to a mission;
+  `--list-campaigns` prints all 64 missions and their completion status.
+- **Hero and command layer**: the hero prefers a map's story hero, then a non-worker armed ground combat unit, else spawns a race
+  hero near your base/start. Base-building missions automatically enable the production director, three squads and keyed command
+  menu (`C`), with non-story heroes respawning at your base after 10 s; tactical no-base missions put your other starting combat
+  units into `Alpha` following you. `OWNR` Rescue Passive slots run through the mission engine's rescue behaviour.
+- **Progression**: completed missions are saved to `--progress FILE` (default `out/campaign_progress.txt`). On Victory, **N**
+  advances to the next mission (`Set Next Scenario` when set, else the next playable mission in the episode).
+- **Installation maps**: the four trap/door maps (`terran04`, `zerg05`, `protoss06`, `bw-terran07`) stay flagged `[skip]` and
+  are skipped automatically because OpenBW runs no traps or doors; all other 60 original missions load and play.
 
 ### Production director (`--director`, `--produce LIST`; every race)
 You say what you want and how many; the director builds whatever that needs (`src/fp_director.h`, your race's tech table in
@@ -310,7 +326,8 @@ free movement, plus a single-player FPS game, each frame's state as recorded; bu
 built over the map load raw and as .scm, mission setup, the hero, per-hero tuning, unsupported triggers, all parity maps Victory, enemy behaviour (an allied player's squad leaving the hero alone, a cloaked hero unseen and unheard), the squad missions played
 through for each race (the squad following, holding, attacking; the race's scan and airstrike units; the waves; Victory; the hero's death), determinism),
 `fp_aitest` (the skirmish AI: its build by 10 minutes, a wave at your base, your selection untouched, two runs equal, difficulty; a
-Protoss and a Zerg AI's steps and waves),
+Protoss and a Zerg AI's steps and waves; plus `aiscript.bin` synthetic bytecode and real `TMED`/`Ter3`/`PMED` campaign scripts),
+`fp_campaigntest` (the 64-mission catalog, progression persistence, `Set Next Scenario` branching, `OWNR` Rescue Passive, hero priority and respawn, and loading+stepping all 60 playable original StarCraft & Brood War campaign maps from the local install),
 `fp_dirtest` (each race's tech table against OpenBW, the economy, a tech path from a bare base, placement, list order, maintain, expansion,
 the selection put back; Protoss and Zerg: the economy, Dragoons and Singularity Charge, a Lurker, Zerglings from larvae, a Carrier and a
 Reaver armed, a Photon Cannon and a Sunken Colony placed by hand, a Zerg expansion; the command menu's keys and counts; the command icons decoded, malformed files refused), `fp_assettest` (PNG/OGG decode vs independent values, mixer).

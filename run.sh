@@ -4,6 +4,7 @@
 #   ./run.sh                          watch the bundled demo replay, from frame 6000
 #   ./run.sh --replay my.rep          watch another replay
 #   ./run.sh --map "path/to.scx"      load a map with neutral units only (use --game for a live game)
+#   ./run.sh --campaign terran        play the original StarCraft / Brood War campaigns in first person (--list-campaigns)
 #   ./run.sh --fps                    FPS wave mode on GAME_MAP, free movement: walk and shoot at once (gun art/sounds from WEAPONS_DIR)
 #   ./run.sh --fps --fps-order-move   FPS wave mode with StarCraft move orders instead (the hero stands still to shoot)
 #   ./run.sh --inspect                one Marine standing on GAME_MAP, the camera circling it (--inspect-unit ID: another unit)
@@ -36,6 +37,7 @@ GAME_MAP="${GAME_MAP:-$MAPS_DIR/(2)Bottleneck.scm}"
 WEAPONS_DIR="${WEAPONS_DIR:-$HOME/Downloads/W40K_Boltgun_Doom_a0.9.1/W40K_Boltgun_Doom_a0.9.1}"
 MODELS_DIR="${MODELS_DIR:-../starcraft-data/SCEvoComplete/SC Evo Complete/SCEvo_Assets.SC2Mod/Base.SC2Assets}"
 EYELEVEL_DIR="${EYELEVEL_DIR:-../starcraft-data/eyelevel}"
+SC_DIR="${SC_DIR:-$HOME/.wine/drive_c/GOG Games/Starcraft}"
 export OPENBW_DIR
 
 [ -d "$DATA_DIR" ]    || { echo "run.sh: DATA_DIR not found: $DATA_DIR (extract with tools/casc_get.cjs; see README)" >&2; exit 1; }
@@ -62,8 +64,9 @@ set -- ${args[@]+"${args[@]}"}
 
 # --fps (and the 1v1 --host/--join): on GAME_MAP unless a map was given; the gun art/sounds come from WEAPONS_DIR when it exists.
 # --inspect (--inspect-unit ID) the same: GAME_MAP unless a map was given.
-has_input=0; fps=0; inspect=0; has_weapons=0
-for a in "$@"; do case "$a" in --replay|--map|--game|--watch) has_input=1 ;; --fps|--host|--join) fps=1 ;; --inspect|--inspect-unit) inspect=1 ;; --weapons) has_weapons=1 ;; esac; done
+has_input=0; fps=0; inspect=0; has_weapons=0; has_install=0; campaign=0
+for a in "$@"; do case "$a" in --replay|--map|--game|--watch|--list-campaigns) has_input=1 ;; --campaign) has_input=1; fps=1; campaign=1 ;; --fps|--host|--join) fps=1 ;; --inspect|--inspect-unit) inspect=1 ;; --weapons) has_weapons=1 ;; --install) has_install=1 ;; esac; done
+if [ "$has_install" = 0 ] && [ -d "$SC_DIR" ] && { [ "$campaign" = 1 ] || [[ " $* " == *" --list-campaigns "* ]]; }; then set -- "$@" --install "$SC_DIR"; fi
 if { [ "$fps" = 1 ] || [ "$inspect" = 1 ]; } && [ "$has_input" = 0 ]; then
 	[ -f "$GAME_MAP" ] || { echo "run.sh: map not found: $GAME_MAP (set GAME_MAP)" >&2; exit 1; }
 	set -- --game "$GAME_MAP" "$@"; has_input=1

@@ -82,14 +82,15 @@ public:
 		next_wave_frame_ = g_.frame() + 48; // short grace period
 		return true;
 	}
-	// Mission (fp_mission.h): the hero is one of the map's units, adopted rather than spawned; no waves, no respawn. Its
-	// fire rate and range are applied to its own shots (other units share its weapon data, which stays as it is).
-	bool start_mission(unit_t* hero) {
+	// Mission (fp_mission.h): the hero is one of the map's units (or spawned in campaign mode), no waves; respawn is on
+	// for base-building campaign missions with a non-story hero. Fire rate and range apply to its own shots only.
+	bool start_mission(unit_t* hero, bool respawn = false) {
 		if (!hero) return false;
-		mission_ = true; heroes_[g_.owner()].id = g_.fn().get_unit_id(hero); slots_.push_back(g_.owner()); reset_mover(heroes_[g_.owner()], hero); g_.select(hero);
+		mission_ = true; mission_respawn_ = respawn; heroes_[g_.owner()].id = g_.fn().get_unit_id(hero); slots_.push_back(g_.owner()); reset_mover(heroes_[g_.owner()], hero); g_.select(hero);
 		return true;
 	}
 	bool mission() const { return mission_; }
+	bool respawning() const { return versus_ || mission_respawn_; }
 	// Single player (fp_ai.h): player `slot`'s hero fights like any StarCraft unit (no trigger to hold), driven by OpenBW.
 	void set_free(int slot) { if (slot >= 0 && slot < 8) heroes_[slot].trigger = kTriggerFree; }
 	// The mission hero's kit (fp_support.h directives): fire rate, range and damage in percent of its weapon's data, for its
@@ -290,11 +291,11 @@ private:
 		Hero& h = heroes_[s]; unit_t* p = g_.fn().get_unit(h.id);
 		if (!p) {
 			h.scoped = false;
-			if (!versus_ || !g_.fn().player_slot_active(s)) return; // waves: death ends the run; a player who left keeps no hero
+			if ((!versus_ && !mission_respawn_) || !g_.fn().player_slot_active(s)) return; // waves / story-hero mission: death ends the run
 			if (h.respawn_at < 0) { h.respawn_at = g_.frame() + kRespawnFrames; if (s == g_.owner()) ++deaths; else ++kills; }
 			else if (g_.frame() >= h.respawn_at) {
-				if (unit_t* u = spawn_hero(s)) { h.id = g_.fn().get_unit_id(u); h.respawn_at = -1; }
-				else h.respawn_at = g_.frame() + 24; // no room at the start location: try again in a second
+				if (unit_t* u = spawn_hero(s)) { h.id = g_.fn().get_unit_id(u); reset_mover(h, u); h.respawn_at = -1; }
+				else h.respawn_at = g_.frame() + 24; // no room at the base: try again in a second
 			}
 			return;
 		}
@@ -512,7 +513,9 @@ private:
 	// Two-player game: hold this shot until its command has been applied (single player: applied already).
 	void busy(const unit_t* target) { pending_target_ = target; busy_until_ = g_.net() ? g_.frame() + g_.latency() + 1 : 0; }
 	unit_t* spawn_hero(int s) {
-		unit_t* u = g_.spawn(fps_player_unit(g_.st().players[s].race), g_.start_location(s), s);
+		xy at = g_.start_location(s);
+		if (mission_) for (unit_t& u : g_.st().player_units[s]) if (g_.fn().ut_resource_depot(&u) && !g_.fn().unit_dying(&u)) { at = u.sprite->position; break; }
+		unit_t* u = g_.spawn(fps_player_unit(g_.st().players[s].race), at, s);
 		if (!u) return nullptr;
 		reset_mover(heroes_[s], u);
 		// Hero weapon tuning: fire rate and range are scaled on the hero's own weapon entries (used by no other unit), once per
@@ -551,7 +554,7 @@ private:
 		next_wave_frame_ = g_.frame() + 24 * 8; // next wave only after this one is cleared AND 8 s have passed
 	}
 	static constexpr int kHold = 2; // after the per-frame decrement it is still > 0
-	Game& g_; std::mt19937 rng_; int fire_rate_, range_pct_, speed_pct_; bool direct_, versus_; int top_speed_ = kTopSpeed; bool mission_ = false; int damage_pct_ = 100;
+	Game& g_; std::mt19937 rng_; int fire_rate_, range_pct_, speed_pct_; bool direct_, versus_; int top_speed_ = kTopSpeed; bool mission_ = false, mission_respawn_ = false; int damage_pct_ = 100;
 	bool predicting_ = false, view_unit_block_ = false; std::array<int, 8> unit_block_frame_{-1000000, -1000000, -1000000, -1000000, -1000000, -1000000, -1000000, -1000000};
 	std::array<Hero, 8> heroes_{}; std::vector<int> slots_; std::array<bool, 130> tuned_{};
 	int sent_trigger_ = kTriggerUp; const unit_t* pending_target_ = nullptr; int busy_until_ = 0; bool scope_sent_ = false;

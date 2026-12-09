@@ -59,6 +59,7 @@
 #include "fp_squads.h"
 #include "fp_menu.h"
 #include "fp_aiscript.h"
+#include "fp_campaign.h"
 #include "fp_ai.h"
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
@@ -89,6 +90,7 @@ struct Args {
 	std::string record, watch; bool no_record = false; // --record FILE / --no-record, --watch FILE
 	std::string produce; // --produce LIST: the production director's list (fp_director.h)
 	std::string ai_level = "normal"; // --ai easy|normal|hard: the skirmish AI (fp_ai.h)
+	std::string campaign, install_dir, progress_file = "out/campaign_progress.txt"; bool list_campaigns = false; // --campaign, --install, --progress, --list-campaigns
 };
 // A two-player game's recording: replays/<date>_<time>_<you>-vs-<them>.fpr in the working directory.
 static std::string recording_name(const std::string& me, const std::string& them) {
@@ -103,9 +105,11 @@ static race_t parse_race(const std::string& s) { if (s == "terran") return race_
 // A replay or a live game, plus its renderer.
 struct Session {
 	std::unique_ptr<replay_player> player; std::unique_ptr<Game> game; std::unique_ptr<Fps> fps; std::unique_ptr<Renderer> r; bool replay = true;
-	std::unique_ptr<Mission> mission; // --mission: the map's triggers (fp_mission.h)
-	AiScriptBin ai_scripts;           // --mission: scripts/aiscript.bin (and optional bwscript.bin)
-	std::unique_ptr<CampaignAi> campaign_ai; // --mission: campaign/melee AI scripts (fp_aiscript.h)
+	std::unique_ptr<Mission> mission; // --mission / --campaign: the map's triggers (fp_mission.h)
+	AiScriptBin ai_scripts;           // --mission / --campaign: scripts/aiscript.bin (and bwscript.bin)
+	std::unique_ptr<CampaignAi> campaign_ai; // --mission / --campaign: campaign/melee AI scripts (fp_aiscript.h)
+	const CampaignMission* campaign_mission = nullptr; // --campaign: active original campaign mission
+	CampaignProgress progress; bool campaign_saved = false;
 	std::unique_ptr<Support> support; // --mission: fp: directives, support calls, the hero's kit (fp_support.h)
 	std::unique_ptr<Behavior> behavior; // --mission: the computer players' soldiers (fp_behavior.h)
 	std::unique_ptr<Director> director; // --director: the production director (fp_director.h)
@@ -120,7 +124,7 @@ struct Session {
 	unit_t* inspected() { return inspecting && game ? game->fn().get_unit(inspect_id) : nullptr; }
 	bool eyelevel = true;                         // eye-level sprites when loaded (--eyelevel); kept across restarts, L toggles
 	void open(Assets& assets, const Args& a) {
-		r.reset(); player.reset(); ai.reset(); squads.reset(); director.reset(); behavior.reset(); support.reset(); campaign_ai.reset(); fps.reset(); watched.reset(); mission.reset(); game.reset(); watch = false; skirmish = false;
+		r.reset(); player.reset(); ai.reset(); squads.reset(); director.reset(); behavior.reset(); support.reset(); campaign_ai.reset(); fps.reset(); watched.reset(); mission.reset(); game.reset(); watch = false; skirmish = false; campaign_mission = nullptr; campaign_saved = false;
 		// what playback needs to make the same FPS layer: on, versus, fire rate, range, speed, free movement
 		auto settings = [&](bool versus) { return std::vector<int32_t>{a.fps ? 1 : 0, versus ? 1 : 0, a.fire_rate, a.range_pct, a.speed_pct, a.direct ? 1 : 0}; };
 		if (!a.watch.empty()) {
@@ -139,6 +143,44 @@ struct Session {
 				<< (game->lobby_rtt_ms() > 0 ? bwgame::format(", round trip %.0f ms", game->lobby_rtt_ms()).c_str() : "") << ")" << std::endl;
 			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
 			r->set_viewer(game->owner()); // the other player's units only where yours see them
+		} else if (!a.campaign.empty()) { // an original StarCraft / Brood War campaign mission from the local install's MPQs
+			replay = false; progress.load(a.progress_file);
+			const CampaignMission* cm = CampaignCatalog::resolve(a.campaign, &progress);
+			if (!cm) error("unknown campaign or mission: %s (use --list-campaigns)", a.campaign.c_str());
+			if (!cm->playable) error("campaign mission %s (%s) is not playable here: %s", cm->id.c_str(), cm->title.c_str(), cm->reason.c_str());
+			campaign_mission = cm;
+			std::vector<uint8_t> raw = CampaignCatalog::load_chk(a.install_dir, *cm);
+			chk::Scenario scen = chk::Scenario::parse(raw.data(), raw.size());
+			game = std::make_unique<Game>(); game->open_mission(a.data, cm->id, 1, &raw);
+			mission = std::make_unique<Mission>(*game, scen);
+			if (ai_scripts.count() == 0) ai_scripts.load_dir(a.data);
+			ai_scripts.load_broodat(a.install_dir);
+			campaign_ai = std::make_unique<CampaignAi>(*game, ai_scripts, mission.get());
+			for (auto& u : mission->unsupported()) std::cout << "campaign: not supported here, skipped: " << u << std::endl;
+			int me = game->owner(); bool has_base = false;
+			for (unit_t& u : game->st().player_units[me]) if (game->fn().ut_resource_depot(&u) || game->fn().ut_worker(&u)) { has_base = true; break; }
+			bool had_story_hero = false;
+			for (unit_t& u : game->st().player_units[me]) if (!game->fn().ut_building(&u) && !game->fn().u_flying(&u) && u.unit_type->ground_weapon.operator->() && game->fn().ut_hero(&u)) { had_story_hero = true; break; }
+			unit_t* hero = mission_hero(*game, *mission, /*allow_spawn=*/true);
+			if (!hero) error("campaign mission %s has no usable hero spot", cm->id.c_str());
+			bool story_hero = had_story_hero && game->fn().ut_hero(hero);
+			fps = std::make_unique<Fps>(*game, 7, a.fire_rate, a.range_pct, a.speed_pct, a.direct);
+			fps->start_mission(hero, /*respawn=*/has_base && !story_hero);
+			support = std::make_unique<Support>(*game, *fps, mission.get());
+			behavior = std::make_unique<Behavior>(*game, *fps, *mission, support.get());
+			behavior->ignore_player = [this](int p) { return campaign_ai && campaign_ai->active(p); };
+			if (has_base && !a.no_director) { // Model A base command: production director, three squads and keyed command menu
+				director = std::make_unique<Director>(*game);
+				squads = std::make_unique<Squads>(*game, fps.get());
+				director->on_produced = [this](unit_t* u, int sq) { squads->join(u, sq); };
+			} else { // tactical no-base mission: your other combat units follow you in Alpha
+				auto sq = std::make_unique<Squads>(*game, fps.get()); sq->set_auto_join(false); sq->order(Squads::kAlpha, Squads::kFollow, {0, 0}); int n = 0;
+				for (unit_t& u : game->st().player_units[me]) if (&u != hero && sq->is_combat(&u)) { sq->join(&u, Squads::kAlpha); ++n; }
+				if (n > 0) squads = std::move(sq);
+			}
+			std::cout << "Campaign: " << cm->episode_name << " — " << cm->title << " (" << cm->id << ")" << (has_base ? " [base command]" : " [tactical]") << std::endl;
+			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
+			r->set_viewer(game->owner());
 		} else if (!a.game_map.empty() && a.mission) { // a Use Map Settings map's own setup and triggers, played as one hero
 			replay = false; game = std::make_unique<Game>(); game->open_mission(a.data, a.game_map);
 			mission = std::make_unique<Mission>(*game, chk::Scenario::from_map(a.game_map));
@@ -181,8 +223,8 @@ struct Session {
 			r = std::make_unique<Renderer>(player->st(), player->funcs(), assets, a.rw, a.rh, a.rp);
 			for (int i = 0; i < a.start_frame && !done(); ++i) step();
 		}
-		note.clear();
-		if (a.director && game && !watch) { // the production director acts for this player, in its race (fp_director.h)
+		note = campaign_mission ? (campaign_mission->episode_name + "  —  " + campaign_mission->title) : std::string();
+		if (a.director && game && !watch && !campaign_mission) { // the production director acts for this player, in its race (fp_director.h)
 			director = std::make_unique<Director>(*game); std::string bad;
 			if (!a.produce.empty() && !director->add_list(a.produce, bad)) std::cerr << "--produce: not in your race's tech table: " << bad << "\n";
 			if (fps) { squads = std::make_unique<Squads>(*game, fps.get()); director->on_produced = [this](unit_t* u, int sq) { squads->join(u, sq); }; } }
@@ -192,7 +234,7 @@ struct Session {
 	}
 	bool live() const { return game != nullptr && !watch; }
 	bool net() const { return game && game->net(); }
-	bool done() { return (replay && player && player->is_done()) || (watch && game->playback_done()) || (mission && (mission->end() != Mission::End::none || !fps->alive())); }
+	bool done() { return (replay && player && player->is_done()) || (watch && game->playback_done()) || (mission && (mission->end() != Mission::End::none || (!fps->alive() && !fps->respawning()))); }
 	// One frame. Multiplayer: false while the other player has not caught up (or after the games disagreed).
 	bool step() {
 		if (game) { if (!game->step()) return false; if (fps) fps->tick(); if (support) support->tick(); if (behavior) behavior->tick(); if (campaign_ai) campaign_ai->tick(); if (director) director->tick(); if (squads) squads->tick(); if (ai) ai->tick(); if (watched) watched->tick(); }
@@ -421,6 +463,10 @@ int main(int argc, char** argv) {
 		else if (k == "--game") a.game_map = next();
 		else if (k == "--fps") a.fps = true;
 		else if (k == "--mission") { a.mission = true; a.fps = true; }
+		else if (k == "--campaign") { a.campaign = next(); a.fps = true; }
+		else if (k == "--install") a.install_dir = next();
+		else if (k == "--progress") a.progress_file = next();
+		else if (k == "--list-campaigns") a.list_campaigns = true;
 		else if (k == "--director") a.director = true;
 		else if (k == "--no-director") a.no_director = true;
 		else if (k == "--ai") a.ai_level = next();
@@ -466,8 +512,15 @@ int main(int argc, char** argv) {
 		else if (k == "--topdown") a.topdown = true;
 		else die("unknown option");
 	}
+	if (a.list_campaigns) {
+		CampaignProgress prog; prog.load(a.progress_file);
+		std::cout << "StarCraft First-Person Campaigns" << (CampaignCatalog::has_install(a.install_dir) ? " (install: " + a.install_dir + ")" : " (pass --install DIR to play)") << "\n"
+		          << CampaignCatalog::summary(&prog);
+		return 0;
+	}
 	if (!a.watch.empty() && (a.net || a.autotest || a.fps || !a.input.empty())) die("--watch plays a recording: no --host/--join, --fps, --replay/--map or --autotest with it (--game MAP only names where the map is)");
-	if (a.fps && a.game_map.empty()) die("--fps needs --game MAP");
+	if (a.fps && a.game_map.empty() && a.campaign.empty()) die("--fps needs --game MAP (or --campaign)");
+	if (!a.campaign.empty() && (a.net || a.inspect || !a.watch.empty() || a.skirmish || a.mission)) die("--campaign is single player (no --host/--join, --inspect, --watch, --skirmish or --mission with it)");
 	if (a.ai_level != "easy" && a.ai_level != "normal" && a.ai_level != "hard") die("--ai: easy, normal or hard");
 	if (a.net && !a.no_director) a.director = true; // multiplayer: each player commands through the director, squads and the command menu
 	if (a.no_director) a.director = false;
@@ -493,7 +546,7 @@ int main(int argc, char** argv) {
 		a.fps = true; a.speed = 1.0; a.netopt.wait_seconds = a.netopt.host ? 0 : 60; // the host waits for a player; a joiner retries for a minute
 		if (a.netopt.name == "player") if (const char* u = getenv("USER")) if (*u) a.netopt.name = u;
 	}
-	if (a.data.empty() || (a.input.empty() && a.game_map.empty() && a.watch.empty())) die("usage: fp_play --data DIR (--replay FILE | --game MAP [--race R] [--enemy R] [(--host [PORT] [--latency N|auto] | --join HOST[:PORT]) [--name NAME] [--no-record]] [--record FILE.fpr] [--fps [--weapons MOD_DIR] [--fps-order-move] [--fire-rate N] [--range N] [--speed N]] | --game MAP --mission (a Use Map Settings map: its triggers, you as one hero) | --game MAP --skirmish [--ai easy|normal|hard] (your hero and base against the AI) | --game MAP [--director] [--produce LIST] | --game MAP --inspect [--inspect-unit ID] | --map FILE | --watch FILE.fpr [--game MAP]) [--res WxH] [--window WxH] [--sim-speed X] [--start-frame N] [--fullscreen] [--no-capture] [--no-vsync] [--view-dist PX] [--eye PX] [--level-h PX] [--fov DEG] [--sens X] [--models DIR [--model-units]] [--eyelevel DIR] [--topdown] [--selftest-input] [--autotest [--screenshot F.ppm]]");
+	if (a.data.empty() || (a.input.empty() && a.game_map.empty() && a.watch.empty() && a.campaign.empty())) die("usage: fp_play --data DIR (--replay FILE | --campaign NAME[:N]|MISSION --install DIR [--progress FILE] | --list-campaigns | --game MAP [--race R] [--enemy R] [(--host [PORT] [--latency N|auto] | --join HOST[:PORT]) [--name NAME] [--no-record]] [--record FILE.fpr] [--fps [--weapons MOD_DIR] [--fps-order-move] [--fire-rate N] [--range N] [--speed N]] | --game MAP --mission (a Use Map Settings map: its triggers, you as one hero) | --game MAP --skirmish [--ai easy|normal|hard] (your hero and base against the AI) | --game MAP [--director] [--produce LIST] | --game MAP --inspect [--inspect-unit ID] | --map FILE | --watch FILE.fpr [--game MAP]) [--res WxH] [--window WxH] [--sim-speed X] [--start-frame N] [--fullscreen] [--no-capture] [--no-vsync] [--view-dist PX] [--eye PX] [--level-h PX] [--fov DEG] [--sens X] [--models DIR [--model-units]] [--eyelevel DIR] [--topdown] [--selftest-input] [--autotest [--screenshot F.ppm]]");
 	try {
 		Assets assets(a.data);
 		if (!a.eyelevel.empty()) assets.set_eyelevel_dir(a.eyelevel);
@@ -735,7 +788,7 @@ int main(int argc, char** argv) {
 		};
 
 		if (a.topdown) { if (s.fps) set_commander(true); else set_topdown(true); }
-		SelfTest st; bool director_test = a.selftest_input && s.director && !s.net() && !s.skirmish, live_test = a.selftest_input && s.live() && !s.fps && !s.inspecting && !s.director, fps_test = a.selftest_input && s.fps && !s.net() && !s.mission && !s.skirmish, skirmish_test = a.selftest_input && s.skirmish, mission_test = a.selftest_input && s.mission != nullptr, net_test = a.selftest_input && s.net(), watch_test = a.selftest_input && s.watch;
+		SelfTest st; bool campaign_test = a.selftest_input && s.campaign_mission != nullptr, director_test = a.selftest_input && s.director && !s.net() && !s.skirmish && !s.mission, live_test = a.selftest_input && s.live() && !s.fps && !s.inspecting && !s.director, fps_test = a.selftest_input && s.fps && !s.net() && !s.mission && !s.skirmish, skirmish_test = a.selftest_input && s.skirmish, mission_test = a.selftest_input && s.mission != nullptr && !s.campaign_mission, net_test = a.selftest_input && s.net(), watch_test = a.selftest_input && s.watch;
 		bool inspect_test = a.selftest_input && s.inspecting;
 
 		// ---- scripted selftest plans ----
@@ -977,6 +1030,17 @@ int main(int argc, char** argv) {
 				st.check(bwgame::format("the AI plays the other side (race %d): its list (%d entries, the basic unit %s), workers in training (%d) or trained (%d)", ak.race, (int)s.ai->director().entries().size(), first.c_str(), queued, scv).c_str(),
 					s.ai && !s.ai->director().entries().empty() && tech::race_of(tech::find(first)) == ak.race && (queued > 0 || scv > 4)); });
 			K(4.3, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
+		}
+		if (campaign_test) { // original campaign mission plan: hero, command menu, director/squads, walk, quit
+			auto K = [&](double t, const char* w, std::function<void()> f) { st.plan.push_back({t, w, f}); };
+			K(0.6, "check campaign", [&] { unit_t* h = F_().player();
+				st.check("campaign mission loaded (" + s.campaign_mission->id + ": " + s.campaign_mission->title + "), hero in view", h && v.follow == h && s.mission != nullptr);
+				st.check("Model A director or tactical squad active", s.director != nullptr || s.squads != nullptr); });
+			K(0.8, "C", [&] { push_char('c'); });
+			K(1.0, "check menu", [&] { st.check("C opens the command menu", menu.open); push_key(SDL_KEYDOWN, SDL_SCANCODE_ESCAPE, SDLK_ESCAPE); });
+			K(1.2, "V", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_V, SDLK_v); });
+			K(1.4, "check topdown", [&] { st.check("V switches to top-down view", topdown && td->drawn() > 0); push_key(SDL_KEYDOWN, SDL_SCANCODE_V, SDLK_v); });
+			K(1.7, "quit", [&] { push_key(SDL_KEYDOWN, SDL_SCANCODE_Q, SDLK_q); });
 		}
 		if (mission_test && s.fps->ghost()) { // the Ghost's spec-ops mission (Outpost Raid): cloak, the scope, a sniper shot, decloak
 			auto K = [&](double t, const char* w, std::function<void()> f) { st.plan.push_back({t, w, f}); };
@@ -1280,6 +1344,10 @@ int main(int argc, char** argv) {
 								if (!s.fps->ghost()) { cmd.say("Only a Ghost has a sniper scope"); break; }
 								bool on = !s.fps->scope_wanted(); s.fps->scope(on); cmd.say(on ? "Scope up: three times the damage, half the rate, a slow walk" : "Scope down"); } break;
 						case SDLK_r: if (s.net()) { cmd.say("No restart in a multiplayer game"); break; } s.open(assets, a); make_td(); if (s.fps && commander) { commander = false; set_topdown(false); } pick = Pick{}; v.follow = nullptr; watch_slot = -1; /* the old game's units are gone: drop pointers into it */ v.spawn(*s.r); begin_game_view(); acc = 0; moving = false; firing = false; last_shots = 0; last_hp = -1; dead_seen = false; flash = 0; fx.reset(); last_tgt = nullptr; objectives_seen = -1; show_objectives = true; build_menu(); break;
+						case SDLK_n: if (s.campaign_mission && s.mission && s.mission->end() == Mission::End::victory) {
+							const CampaignMission* nxt = CampaignCatalog::next_after(*s.campaign_mission, s.mission->next_scenario());
+							if (!nxt) { cmd.say("Campaign complete!"); break; }
+							a.campaign = nxt->id; s.open(assets, a); make_td(); if (s.fps && commander) { commander = false; set_topdown(false); } pick = Pick{}; v.follow = nullptr; watch_slot = -1; v.spawn(*s.r); begin_game_view(); acc = 0; moving = false; firing = false; last_shots = 0; last_hp = -1; dead_seen = false; flash = 0; fx.reset(); last_tgt = nullptr; objectives_seen = -1; show_objectives = true; build_menu(); } break;
 						case SDLK_F12: if (topdown) save_ppm(bwgame::format("fp_shot_%03d.ppm", shots++), td_fb, td->width(), td->height()); else save_ppm(bwgame::format("fp_shot_%03d.ppm", shots++), fb, a.rw, a.rh); break;
 						case SDLK_m: if (s.models) { // cycle sprites only -> 3D buildings -> 3D buildings and units
 							static const char* names[3] = {"Models: off (sprites only)", "Models: buildings and minerals", "Models: buildings and units (experimental, not animated)"};
@@ -1430,6 +1498,8 @@ int main(int argc, char** argv) {
 						hud.text(dst.x + pad, dst.y + pad, bwgame::format("Minerals %d  Gas %d  Supply %d/%d", s.game->minerals(), s.game->gas(), s.game->supply_used(), s.game->supply_available()), white, true);
 					} else if (s.mission) { // the mission: its timer, messages, objectives, what it could not run
 						Mission& M = *s.mission;
+						if (s.campaign_mission && s.director) hud.text(dst.x + pad, dst.y + pad, bwgame::format("Minerals %d  Gas %d  Supply %d/%d", s.game->minerals(), s.game->gas(), s.game->supply_used(), s.game->supply_available()), white, true);
+						if (s.campaign_mission && M.end() == Mission::End::victory && !s.campaign_saved) { s.progress.mark_completed(s.campaign_mission->id); s.campaign_saved = true; }
 						if (M.countdown() >= 0) hud.text_center(dst.x + dst.w / 2, dst.y + pad, bwgame::format("%02d:%02d%s", M.countdown() / 60, M.countdown() % 60, M.countdown_paused() ? "  (paused)" : ""), yellow);
 						// the messages of the last 8 s, word-wrapped to 70% of the width, the newest six lines, above the HP block
 						std::vector<std::string> lines; const int wrap = dst.w * 7 / 10;
@@ -1450,9 +1520,21 @@ int main(int argc, char** argv) {
 							for (int c = 0; c < Support::kCalls; ++c) { int n = S.charges(me, c), left = S.seconds_left(me, c);
 								hud.text(dst.x + dst.w - pad, sy + c * sl, bwgame::format("%d  %s  x%d%s", c + 1, S.title_of(c), n, left > 0 && n > 0 ? bwgame::format("  (%d s)", left).c_str() : ""), n > 0 && left == 0 ? white : grey, true, true); } }
 						if (!M.unsupported().empty() && s.frame() < 10 * 24) hud.text(dst.x + pad, dst.y + dst.h - pad - lh * 4 - 8 * lh, bwgame::format("This map uses %d trigger kind(s) not supported here; they are skipped (see the console)", (int)M.unsupported().size()), grey, true);
-						Mission::End e = M.end(); std::string big = e == Mission::End::victory ? "MISSION COMPLETE" : e == Mission::End::defeat ? "MISSION FAILED" : e == Mission::End::draw ? "DRAW" : !F.alive() ? "MISSION FAILED" : "";
-						if (!big.empty()) { hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 3, big, e == Mission::End::victory ? SDL_Color{120, 255, 120, 255} : SDL_Color{255, 90, 90, 255});
-							hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 3 + lh + 4, std::string(e == Mission::End::none ? "Your hero died.  " : "") + "Press R to play the mission again", white, true); }
+						Mission::End e = M.end();
+						bool hero_fatal = !F.alive() && !F.respawning();
+						std::string big = e == Mission::End::victory ? "MISSION COMPLETE" : e == Mission::End::defeat ? "MISSION FAILED" : e == Mission::End::draw ? "DRAW" : hero_fatal ? "MISSION FAILED" : "";
+						if (!big.empty()) {
+							std::string sub = std::string(e == Mission::End::none ? "Your hero died.  " : "") + "Press R to play the mission again";
+							if (s.campaign_mission && e == Mission::End::victory) {
+								const CampaignMission* nxt = CampaignCatalog::next_after(*s.campaign_mission, M.next_scenario());
+								sub = nxt ? ("Press N for next mission (" + nxt->title + ")   |   R to replay") : "Episode complete!  Press R to replay";
+							}
+							hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 3, big, e == Mission::End::victory ? SDL_Color{120, 255, 120, 255} : SDL_Color{255, 90, 90, 255});
+							hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 3 + lh + 4, sub, white, true);
+						} else if (!F.alive() && F.respawning()) {
+							hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 2 - lh, "YOU DIED", SDL_Color{255, 90, 90, 255});
+							hud.text_center(dst.x + dst.w / 2, dst.y + dst.h / 2 + 4, bwgame::format("Back in %d s", (F.respawn_in() + 23) / 24), white, true);
+						}
 					} else hud.text(dst.x + dst.w / 2 - 170, dst.y + pad, bwgame::format("Wave %d     Kills %d     Enemies %d", F.wave, F.kills, F.enemies_alive()), yellow);
 					int bw = dst.w / 4, bh = std::max(10, dst.h / 36), bx = dst.x + pad, by = dst.y + dst.h - pad - bh - lh;
 					SDL_SetRenderDrawColor(ren, 20, 20, 20, 255); SDL_Rect bg{bx - 2, by - 2, bw + 4, bh + 4}; SDL_RenderFillRect(ren, &bg);
