@@ -128,6 +128,66 @@ inline std::vector<ParityMap> parity_maps(const chk::Scenario& base, int ax, int
 	make("kills-score", "a kill: Most Kills and the Kills score", [&](MissionMap& m, int, int) {
 		m.units.push_back({Marine, ax - 20, ay, P1}); m.units.push_back({Zergling, ax + 20, ay, P8, 1});
 		auto& a = m.trigger({P1}); a.conditions.push_back({kMostKills, 0, 0, 0, kAnyUnit}); a.conditions.push_back({kScore, 0, kCurrentPlayer, 1, 0, kAtLeast, kScoreKills}); win(m, a, "kills-score"); });
+	// trigger utility AI scripts (trigger-ai-scripts)
+	auto fcc = [](const char s[5]) -> int { return (int)((uint32_t)(uint8_t)s[0] | ((uint32_t)(uint8_t)s[1] << 8) | ((uint32_t)(uint8_t)s[2] << 16) | ((uint32_t)(uint8_t)s[3] << 24)); };
+	const int Dropship = 11, Civilian = 15, Zealot = 65, Arbiter = 71, HeroDT = 74, Silo = 108, Bunker = 125;
+	make("ai-suicide", "Suic sends computer units to attack enemies", [&](MissionMap& m, int, int) {
+		m.units.push_back({Marine, ax, ay, P1}); m.units.push_back({Zergling, bx, by, P8, 1});
+		auto& a = m.trigger({P8}); a.conditions.push_back({kAlways}); a.actions.push_back({kAiScript, 0, 0, 0, 0, 0, fcc("Suic")});
+		auto& b = m.trigger({P1}); b.conditions.push_back({kDeaths, 0, P8, 1, Zergling, kAtLeast}); win(m, b, "ai-suicide"); });
+	make("ai-rescue", "Rscu switches a computer player to Rescue Passive", [&](MissionMap& m, int A, int B) {
+		m.units.push_back({Marine, ax, ay, P1}); m.units.push_back({Marine, bx, by, P8});
+		auto& a = m.trigger({P8}); a.conditions.push_back({kAlways}); a.actions.push_back({kAiScript, 0, 0, 0, 0, 0, fcc("Rscu")});
+		auto& b = m.trigger({P1}); b.conditions.push_back({kAlways}); b.actions.push_back({kOrder, A, 0, 0, 0, kCurrentPlayer, B, Marine, kMoveOrder});
+		auto& c = m.trigger({P1}); c.conditions.push_back({kCommand, 0, kCurrentPlayer, 2, Marine, kAtLeast}); win(m, c, "ai-rescue"); });
+	make("ai-bunker", "EnBk sends infantry into the closest Bunker", [&](MissionMap& m, int A, int B) {
+		m.players[7].race = kTerran;
+		m.units.push_back({Marine, ax, ay, P8}); m.units.push_back({Bunker, bx, by, P8});
+		auto& a = m.trigger({P8}); a.conditions.push_back({kAlways}); a.actions.push_back({kAiScriptAt, A, 0, 0, 0, 0, fcc("EnBk")});
+		auto& b = m.trigger({P1}); b.conditions.push_back({kBring, B, P8, 1, Marine, kAtLeast}); win(m, b, "ai-bunker"); });
+	make("ai-transport", "EnTr boards a transport and ExTr unloads it", [&](MissionMap& m, int A, int B) {
+		m.players[7].race = kTerran;
+		m.units.push_back({Dropship, ax, ay - 20, P8}); m.units.push_back({Marine, ax, ay + 20, P8});
+		auto& a = m.trigger({P8}); a.conditions.push_back({kAlways});
+		a.actions.push_back({kAiScriptAt, A, 0, 0, 0, 0, fcc("EnTr")}); a.actions.push_back({kWait, 0, 0, 0, 4000});
+		a.actions.push_back({kOrder, A, 0, 0, 0, kCurrentPlayer, B, Dropship, kMoveOrder});
+		auto& b = m.trigger({P8}); b.conditions.push_back({kBring, B, kCurrentPlayer, 1, Dropship, kAtLeast});
+		b.actions.push_back({kAiScriptAt, B, 0, 0, 0, 0, fcc("ExTr")}); b.actions.push_back({kWait, 0, 0, 0, 2500});
+		b.actions.push_back({kOrder, B, 0, 0, 0, kCurrentPlayer, A, Dropship, kMoveOrder});
+		auto& c = m.trigger({P1}); c.conditions.push_back({kBring, B, P8, 1, Marine, kAtLeast}); c.conditions.push_back({kBring, A, P8, 1, Dropship, kAtLeast}); win(m, c, "ai-transport"); });
+	make("ai-patrol", "StTg sets the target and StPt patrols units there", [&](MissionMap& m, int A, int B) {
+		m.units.push_back({Marine, ax, ay, P8});
+		auto& a = m.trigger({P8}); a.conditions.push_back({kAlways});
+		a.actions.push_back({kAiScriptAt, B, 0, 0, 0, 0, fcc("StTg")}); a.actions.push_back({kAiScriptAt, A, 0, 0, 0, 0, fcc("StPt")});
+		auto& b = m.trigger({P1}); b.conditions.push_back({kBring, B, P8, 1, Marine, kAtLeast}); win(m, b, "ai-patrol"); });
+	make("ai-diplomacy", "Ally and Enmy switch alliance for players with units in the location", [&](MissionMap& m, int A, int) {
+		m.units.push_back({Marine, ax, ay, P1}); m.units.push_back({Zergling, bx, by, P8});
+		auto& a = m.trigger({P8}); a.conditions.push_back({kAlways}); a.actions.push_back({kAiScriptAt, A, 0, 0, 0, 0, fcc("Ally")});
+		auto& b = m.trigger({P8}); b.conditions.push_back({kCommand, 0, kFoes, 0, Marine, kExactly});
+		b.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 20, 0, kSetSwitchOn}); b.actions.push_back({kAiScriptAt, A, 0, 0, 0, 0, fcc("Enmy")});
+		auto& c = m.trigger({P8}); c.conditions.push_back({kSwitch, 0, 0, 0, 0, kIsSet, 20}); c.conditions.push_back({kCommand, 0, kFoes, 1, Marine, kAtLeast});
+		c.actions.push_back({kSetSwitch, 0, 0, 0, 0, 0, 21, 0, kSetSwitchOn});
+		auto& d = m.trigger({P1}); d.conditions.push_back({kSwitch, 0, 0, 0, 0, kIsSet, 20}); d.conditions.push_back({kSwitch, 0, 0, 0, 0, kIsSet, 21}); win(m, d, "ai-diplomacy"); });
+	make("ai-junkyard", "JYDg makes units wander out of their location", [&](MissionMap& m, int A, int) {
+		m.units.push_back({Zergling, ax - 16, ay, P8}); m.units.push_back({Zergling, ax, ay, P8}); m.units.push_back({Zergling, ax + 16, ay, P8});
+		auto& a = m.trigger({P8}); a.conditions.push_back({kAlways}); a.actions.push_back({kAiScriptAt, A, 0, 0, 0, 0, fcc("JYDg")});
+		auto& b = m.trigger({P1}); b.conditions.push_back({kBring, A, P8, 2, Zergling, kAtMost}); win(m, b, "ai-junkyard"); });
+	make("ai-move-dt", "MvTe moves Dark Templars to the location", [&](MissionMap& m, int, int B) {
+		m.players[7].race = kProtoss; m.units.push_back({HeroDT, ax, ay, P8});
+		auto& a = m.trigger({P8}); a.conditions.push_back({kAlways}); a.actions.push_back({kAiScriptAt, B, 0, 0, 0, 0, fcc("MvTe")});
+		auto& b = m.trigger({P1}); b.conditions.push_back({kBring, B, P8, 1, HeroDT, kAtLeast}); win(m, b, "ai-move-dt"); });
+	make("ai-nuke", "NuHe orders a Ghost to launch a Nuclear Strike from a ready Silo", [&](MissionMap& m, int A, int B) {
+		m.players[7].race = kTerran;
+		m.units.push_back({Silo, ax, ay, P8}); m.units.push_back({Ghost, ax - 44, ay, P8}); m.units.push_back({Civilian, bx, by, P1});
+		auto& a = m.trigger({P8}); a.conditions.push_back({kAlways});
+		a.actions.push_back({kModifyHangar, A, 0, 0, 0, kCurrentPlayer, 1, Silo, 0});
+		a.actions.push_back({kAiScriptAt, B, 0, 0, 0, 0, fcc("NuHe")});
+		auto& b = m.trigger({P1}); b.conditions.push_back({kDeaths, 0, kCurrentPlayer, 1, Civilian, kAtLeast}); win(m, b, "ai-nuke"); });
+	make("ai-recall", "ReHe orders an Arbiter to recall friendly units from the location", [&](MissionMap& m, int A, int B) {
+		m.players[7].race = kProtoss; m.researched.push_back({P8, 20}); // Recall
+		m.units.push_back({Zealot, ax, ay, P8}); m.units.push_back({Arbiter, bx, by, P8});
+		auto& a = m.trigger({P8}); a.conditions.push_back({kAlways}); a.actions.push_back({kAiScriptAt, A, 0, 0, 0, 0, fcc("ReHe")});
+		auto& b = m.trigger({P1}); b.conditions.push_back({kBring, B, P8, 1, Zealot, kAtLeast}); win(m, b, "ai-recall"); });
 	return out;
 }
 

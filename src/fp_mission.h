@@ -87,6 +87,13 @@ private:
 	std::array<bool, 256> switches_{};
 	std::array<std::array<int, 228>, 12> deaths_{}, kills_{};
 	std::array<std::array<int, 8>, 12> score_add_{}; // Set Score's adjustments, per player and score type (score())
+	std::array<uint8_t, 8> suicide_{};               // 0 none, 1 strategic (Suic), 2 random (SuiR)
+	std::array<bool, 8> rescue_passive_{};           // switched to Rescue Passive by Rscu
+	std::array<xy, 8> generic_target_{};             // StTg target position
+	std::array<bool, 8> has_generic_target_{};
+	struct PendingPatrol { int owner; rect area; int elevation; };
+	std::vector<PendingPatrol> pending_patrol_;      // StPt queued 1 frame (matches aiscript.bin wait 1)
+	std::set<uint32_t> junkyard_;                    // JYDg wandering unit ids
 	int countdown_ = -1; bool timer_paused_ = false;
 	End end_ = End::none;
 	std::vector<Message> messages_; std::string objectives_; int objectives_frame_ = -1;
@@ -111,6 +118,7 @@ private:
 	void after_frame() {
 		if (end_ != End::none) return;
 		detect_deaths();
+		tick_ai_scripts();
 		if (countdown_ > 0 && !timer_paused_ && st().current_frame % kSecond == 0) --countdown_;
 		for (int i = 0; i < 12; ++i) {
 			if (!waiting_[i] || wait_ms_[i] == -1) continue;
@@ -286,9 +294,7 @@ private:
 		case chk::kLeaderControl: case chk::kLeaderControlAt: case chk::kLeaderResources: case chk::kLeaderKills: case chk::kLeaderPoints:
 		case chk::kLeaderComputers: case chk::kLeaderGoalControl: case chk::kLeaderGoalControlAt: case chk::kLeaderGoalResources:
 		case chk::kLeaderGoalKills: case chk::kLeaderGoalPoints: case chk::kLeaderGreed: return true;
-		case chk::kAiScript: case chk::kAiScriptAt: {
-			uint32_t id = a.group2_n; if (id >= 0x3069562b && id <= 0x3769562b && (id & 0xffffff) == 0x69562b) st().shared_vision[(id >> 24) - 0x30] |= 1 << owner; // "+Vi0".."+Vi7": shared vision
-			return true; }
+		case chk::kAiScript: case chk::kAiScriptAt: run_ai_script(owner, a); return true;
 		case chk::kCreateUnit: case chk::kCreateWithProps: {
 			if (a.extra_n >= 228) return true;
 			for (int p : fn().trigger_players(owner, a.group_n)) {
@@ -346,8 +352,14 @@ private:
 		case chk::kSetScore: if (a.extra_n <= 7) for (int p : fn().trigger_players(owner, a.group_n)) { if (p >= 8) continue;
 			int now = score(p, (int)a.extra_n); score_add_[p][a.extra_n] += modify(now, a.num_n, (int)a.group2_n) - now; }
 			return true;
-		case chk::kModifyHangar: // Interceptors or Scarabs made and stored as OpenBW's hangar order stores a finished one
+		case chk::kModifyHangar: // Interceptors, Scarabs or a Nuclear Silo's missile made and stored as OpenBW's orders store them
 			for (unit_t* u : units_at((int)a.location, owner, a.group_n, a.extra_n, a.num_n)) {
+				if (fn().unit_is(u, UnitTypes::Terran_Nuclear_Silo)) {
+					if (a.group2_n > 0 && !u->building.silo.nuke) {
+						unit_t* n = fn().create_unit(fn().get_unit_type(UnitTypes::Terran_Nuclear_Missile), u->sprite->position, u->owner);
+						if (n) { fn().finish_building_unit(n); fn().complete_unit(n); fn().hide_unit(n);
+							u->building.silo.nuke = n; u->building.silo.ready = true; n->connected_unit = u; } }
+					continue; }
 				const bool carrier = fn().unit_is_carrier(u); if (!carrier && !fn().unit_is_reaver(u)) continue;
 				const unit_type_t* ft = fn().get_unit_type(carrier ? UnitTypes::Protoss_Interceptor : UnitTypes::Protoss_Scarab);
 				for (int k = 0; k < (int)a.group2_n; ++k) {
@@ -360,6 +372,281 @@ private:
 			return true;
 		case chk::kPauseGame: case chk::kUnpauseGame: return true; // the player keeps control in first person
 		default: return true; // unsupported: reported when the map loaded, skipped here
+		}
+	}
+
+	// ---- trigger utility AI scripts (all 34 non-town scripts in aiscript.bin) ----
+	static constexpr uint32_t fourcc(const char s[5]) {
+		return (uint32_t)(uint8_t)s[0] | ((uint32_t)(uint8_t)s[1] << 8) | ((uint32_t)(uint8_t)s[2] << 16) | ((uint32_t)(uint8_t)s[3] << 24);
+	}
+	static bool is_utility_script(uint32_t id) {
+		if (((id & 0xffffffu) == 0x69562bu || (id & 0xffffffu) == 0x69562du) && (id >> 24) >= '0' && (id >> 24) <= '7') return true; // +Vi0..+Vi7, -Vi0..-Vi7
+		switch (id) {
+		case fourcc("Suic"): case fourcc("SuiR"): case fourcc("Rscu"): case fourcc("Enmy"): case fourcc("Ally"):
+		case fourcc("MvTe"): case fourcc("EnBk"): case fourcc("EnTr"): case fourcc("ExTr"): case fourcc("StTg"):
+		case fourcc("StPt"): case fourcc("JYDg"): case fourcc("NuHe"): case fourcc("HaHe"): case fourcc("DWHe"):
+		case fourcc("ReHe"): case fourcc("ClrC"): case fourcc("VluA"): return true;
+		default: return false;
+		}
+	}
+	struct ScriptArea { rect area; int elev; xy pt; };
+	ScriptArea script_area(const trigger::action& a) {
+		if (a.type == chk::kAiScriptAt && a.location >= 1 && a.location <= st().locations.size()) {
+			const auto& l = st().locations[a.location - 1]; return {l.area, l.elevation_flags, (l.area.from + l.area.to) / 2};
+		}
+		int w = (int)st().game->map_width, h = (int)st().game->map_height;
+		return {{{0, 0}, {w, h}}, 0, {w / 2, h / 2}};
+	}
+	static int64_t dist2(xy a, xy b) { int64_t dx = a.x - b.x, dy = a.y - b.y; return dx * dx + dy * dy; }
+	bool is_spell_marker(const unit_t* u) const {
+		return fn_c().unit_is(u, UnitTypes::Spell_Scanner_Sweep) || fn_c().unit_is(u, UnitTypes::Spell_Dark_Swarm) ||
+		       fn_c().unit_is(u, UnitTypes::Spell_Disruption_Web) || fn_c().unit_is(u, UnitTypes::Special_Map_Revealer);
+	}
+	bool movable_unit(const unit_t* u) const {
+		return !fn_c().ut_building(u) && fn_c().u_can_move(u) && !fn_c().unit_is_fighter(u) && !fn_c().ut_turret(u) &&
+		       !fn_c().unit_dying(u) && !fn_c().ut_powerup(u) && !fn_c().us_hidden(u) && !fn_c().unit_is(u, UnitTypes::Zerg_Larva);
+	}
+	bool is_idle_unit(const unit_t* u) const {
+		Orders o = u->order_type->id;
+		return u->order_type == u->unit_type->return_to_idle || o == Orders::PlayerGuard || o == Orders::Guard || o == Orders::Stop || o == Orders::MedicIdle;
+	}
+	void issue_move_order(unit_t* u, Orders o, xy to) {
+		const order_type_t* ot = fn().get_order_type(o);
+		if (!fn().unit_can_receive_order(u, ot, u->owner)) {
+			if (o == Orders::Move) return;
+			ot = fn().get_order_type(Orders::Move);
+			if (!fn().unit_can_receive_order(u, ot, u->owner)) return;
+		}
+		if (fn().u_burrowed(u)) { fn().unburrow_unit(u); fn().set_queued_order(u, false, ot, to); }
+		else fn().set_unit_order(u, ot, to);
+	}
+	void clear_attacks_against(int attacker, int target_owner) {
+		for (unit_t& u : st().player_units[attacker]) {
+			if (fn().unit_dying(&u) || fn().us_hidden(&u)) continue;
+			if (u.order_target.unit && u.order_target.unit->owner == target_owner && !fn().ut_building(&u))
+				fn().set_unit_order(&u, u.unit_type->return_to_idle);
+		}
+	}
+	void order_suicide_unit(unit_t* u, int mode) {
+		std::vector<unit_t*> targets;
+		for (int p = 0; p < 8; ++p) {
+			if (p == u->owner || st().alliances[u->owner][p] != 0) continue;
+			for (unit_t& t : st().player_units[p]) {
+				if (fn().unit_dying(&t) || fn().us_hidden(&t) || fn().ut_turret(&t) || fn().ut_powerup(&t) || is_spell_marker(&t)) continue;
+				targets.push_back(&t);
+			}
+		}
+		if (targets.empty()) return;
+		unit_t* pick = nullptr;
+		if (mode == 2) {
+			pick = targets[fn().lcg_rand(14) % targets.size()];
+		} else {
+			bool can_g = u->unit_type->ground_weapon.operator->() != nullptr || (u->subunit && u->subunit->unit_type->ground_weapon.operator->() != nullptr);
+			bool can_a = u->unit_type->air_weapon.operator->() != nullptr || (u->subunit && u->subunit->unit_type->air_weapon.operator->() != nullptr);
+			int64_t best_match = -1, best_any = -1; unit_t *match_u = nullptr, *any_u = nullptr;
+			for (unit_t* t : targets) {
+				int64_t d = dist2(u->sprite->position, t->sprite->position);
+				if (best_any < 0 || d < best_any) { best_any = d; any_u = t; }
+				bool ok = fn().u_flying(t) ? can_a : can_g;
+				if (ok && (best_match < 0 || d < best_match)) { best_match = d; match_u = t; }
+			}
+			pick = match_u ? match_u : any_u;
+		}
+		if (pick) issue_move_order(u, Orders::AttackMove, pick->sprite->position);
+	}
+	void order_junkyard_unit(unit_t* u) {
+		int w = (int)st().game->map_width, h = (int)st().game->map_height;
+		xy cur = u->sprite->position;
+		for (int tries = 0; tries < 12; ++tries) {
+			int dx = (int)(fn().lcg_rand(14) % 769) - 384, dy = (int)(fn().lcg_rand(14) % 769) - 384;
+			if (std::abs(dx) + std::abs(dy) < 96) continue;
+			xy to{std::clamp(cur.x + dx, 32, w - 32), std::clamp(cur.y + dy, 32, h - 32)};
+			if (fn().u_flying(u) || (fn().is_walkable(to) && fn().is_reachable(cur, to))) {
+				issue_move_order(u, Orders::AttackMove, to); return;
+			}
+		}
+	}
+	void run_ai_script(int owner, const trigger::action& a) {
+		const uint32_t id = a.group2_n;
+		if ((id & 0xffffffu) == 0x69562bu && (id >> 24) >= '0' && (id >> 24) <= '7') { st().shared_vision[(id >> 24) - '0'] |= 1u << owner; return; } // +Vi0..+Vi7
+		if ((id & 0xffffffu) == 0x69562du && (id >> 24) >= '0' && (id >> 24) <= '7') { st().shared_vision[(id >> 24) - '0'] &= ~(1u << owner); return; } // -Vi0..-Vi7
+		ScriptArea sa = script_area(a);
+		auto units_in_area = [&](bool owner_only) {
+			std::vector<unit_t*> r;
+			for (unit_t* u : fn().find_units(sa.area)) {
+				if (fn().ut_turret(u) || fn().unit_dying(u) || fn().ut_powerup(u) || fn().us_hidden(u)) continue;
+				if (!fn().unit_is_at_elevation_flags(u, sa.elev)) continue;
+				if (owner_only && u->owner != owner) continue;
+				r.push_back(u);
+			}
+			return r;
+		};
+		switch (id) {
+		case fourcc("Suic"): case fourcc("SuiR"): {
+			uint8_t mode = id == fourcc("Suic") ? 1 : 2;
+			suicide_[owner] = mode;
+			for (unit_t& u : st().player_units[owner]) if (movable_unit(&u)) order_suicide_unit(&u, mode);
+			break; }
+		case fourcc("Rscu"): {
+			rescue_passive_[owner] = true; suicide_[owner] = 0;
+			for (int p = 0; p < 12; ++p) { st().alliances[owner][p] = 1; st().alliances[p][owner] = 1; }
+			for (int p = 0; p < 8; ++p) if (p != owner) { clear_attacks_against(p, owner); clear_attacks_against(owner, p); }
+			for (unit_t& u : st().player_units[owner]) {
+				junkyard_.erase(fn().get_unit_id(&u).raw_value);
+				if (movable_unit(&u)) fn().set_unit_order(&u, u.unit_type->return_to_idle);
+			}
+			break; }
+		case fourcc("Enmy"): case fourcc("Ally"): {
+			const int val = id == fourcc("Ally") ? 1 : 0;
+			std::set<int> affected;
+			for (unit_t* u : units_in_area(false)) if (u->owner < 8 && u->owner != owner) affected.insert(u->owner);
+			for (int p : affected) {
+				st().alliances[owner][p] = val;
+				if (val) clear_attacks_against(owner, p);
+			}
+			break; }
+		case fourcc("MvTe"): {
+			for (unit_t& u : st().player_units[owner]) {
+				if (!movable_unit(&u)) continue;
+				if (fn().unit_is(&u, UnitTypes::Protoss_Dark_Templar) || fn().unit_is(&u, UnitTypes::Hero_Dark_Templar) || fn().unit_is(&u, UnitTypes::Hero_Zeratul))
+					issue_move_order(&u, Orders::AttackMove, sa.pt);
+			}
+			break; }
+		case fourcc("HaHe"): {
+			for (unit_t& u : st().player_units[owner]) {
+				if (!movable_unit(&u) || fn().ut_worker(&u)) continue;
+				if (u.unit_type->ground_weapon.operator->() || u.unit_type->air_weapon.operator->() || u.subunit)
+					issue_move_order(&u, Orders::AttackMove, sa.pt);
+			}
+			break; }
+		case fourcc("EnBk"): case fourcc("EnTr"): {
+			const bool bunker = id == fourcc("EnBk");
+			std::vector<unit_t*> containers;
+			for (unit_t& c : st().player_units[owner]) {
+				if (fn().unit_dying(&c) || !fn().u_completed(&c) || fn().unit_is_disabled(&c) || !fn().unit_provides_space(&c)) continue;
+				if (bunker ? !fn().unit_is(&c, UnitTypes::Terran_Bunker) : fn().ut_building(&c)) continue;
+				containers.push_back(&c);
+			}
+			if (containers.empty()) break;
+			std::unordered_map<unit_t*, size_t> reserved;
+			for (unit_t* u : units_in_area(true)) {
+				if (fn().ut_building(u) || fn().u_flying(u) || fn().u_loaded(u) || fn().u_burrowed(u) || u->unit_type->space_required == 0) continue;
+				if (!bunker && fn().unit_provides_space(u)) continue;
+				if (bunker && (fn().unit_race(u) != race_t::terran || u->unit_type->space_required > 1)) continue;
+				unit_t* best = nullptr; int64_t best_d = -1;
+				for (unit_t* c : containers) {
+					if (fn().unit_space_left(c) < reserved[c] + u->unit_type->space_required) continue;
+					int64_t d = dist2(u->sprite->position, c->sprite->position);
+					if (best_d < 0 || d < best_d) { best_d = d; best = c; }
+				}
+				if (best) { fn().set_unit_order(u, fn().get_order_type(Orders::EnterTransport), best); reserved[best] += u->unit_type->space_required; }
+			}
+			break; }
+		case fourcc("ExTr"): {
+			for (unit_t* u : units_in_area(true)) {
+				if (!fn().unit_provides_space(u) || fn().loaded_units(u).empty() || fn().unit_is_disabled(u)) continue;
+				if (!fn().ut_building(u)) fn().stop_unit(u);
+				fn().set_unit_order(u, fn().get_order_type(Orders::Unload));
+			}
+			break; }
+		case fourcc("StTg"): generic_target_[owner] = sa.pt; has_generic_target_[owner] = true; break;
+		case fourcc("StPt"): pending_patrol_.push_back({owner, sa.area, sa.elev}); break;
+		case fourcc("JYDg"): {
+			for (unit_t* u : units_in_area(true)) {
+				if (!movable_unit(u)) continue;
+				junkyard_.insert(fn().get_unit_id(u).raw_value);
+				order_junkyard_unit(u);
+			}
+			break; }
+		case fourcc("NuHe"): {
+			bool has_silo = false;
+			for (unit_t& s : st().player_units[owner]) if (fn().unit_is(&s, UnitTypes::Terran_Nuclear_Silo) && s.building.silo.nuke && s.building.silo.ready && !fn().unit_dying(&s)) { has_silo = true; break; }
+			if (!has_silo) break;
+			unit_t* best = nullptr; int64_t best_d = -1;
+			for (unit_t& u : st().player_units[owner]) {
+				if (!fn().unit_is_ghost(&u) || fn().unit_dying(&u) || fn().us_hidden(&u) || fn().unit_is_disabled(&u)) continue;
+				Orders o = u.order_type->id;
+				if (o == Orders::NukePaint || o == Orders::NukeUnit || o == Orders::CastNuclearStrike || o == Orders::NukeTrack) continue;
+				int64_t d = dist2(u.sprite->position, sa.pt);
+				if (best_d < 0 || d < best_d) { best_d = d; best = &u; }
+			}
+			if (best) fn().set_unit_order(best, fn().get_order_type(Orders::NukePaint), sa.pt);
+			break; }
+		case fourcc("DWHe"): {
+			fp8 cost = fp8::integer(fn().get_tech_type(TechTypes::Disruption_Web)->energy_cost);
+			unit_t* best = nullptr; int64_t best_d = -1;
+			for (unit_t& u : st().player_units[owner]) {
+				if ((!fn().unit_is(&u, UnitTypes::Protoss_Corsair) && !fn().unit_is(&u, UnitTypes::Hero_Raszagal)) || fn().unit_dying(&u) || fn().us_hidden(&u) || fn().unit_is_disabled(&u)) continue;
+				if (u.energy < cost || u.order_type->id == Orders::CastDisruptionWeb) continue;
+				int64_t d = dist2(u.sprite->position, sa.pt);
+				if (best_d < 0 || d < best_d) { best_d = d; best = &u; }
+			}
+			if (best) fn().set_unit_order(best, fn().get_order_type(Orders::CastDisruptionWeb), sa.pt);
+			break; }
+		case fourcc("ReHe"): {
+			fp8 cost = fp8::integer(fn().get_tech_type(TechTypes::Recall)->energy_cost);
+			unit_t* best = nullptr; int64_t best_d = -1;
+			for (unit_t& u : st().player_units[owner]) {
+				if ((!fn().unit_is(&u, UnitTypes::Protoss_Arbiter) && !fn().unit_is(&u, UnitTypes::Hero_Danimoth)) || fn().unit_dying(&u) || fn().us_hidden(&u) || fn().unit_is_disabled(&u)) continue;
+				if (u.energy < cost || u.order_type->id == Orders::CastRecall) continue;
+				int64_t d = dist2(u.sprite->position, sa.pt);
+				if (best_d < 0 || d < best_d) { best_d = d; best = &u; }
+			}
+			if (best) fn().set_unit_order(best, fn().get_order_type(Orders::CastRecall), sa.pt);
+			break; }
+		case fourcc("ClrC"): case fourcc("VluA"): break; // town-AI hints: accepted until campaign AI (row 9.2)
+		default: break;
+		}
+	}
+	void tick_ai_scripts() {
+		if (!pending_patrol_.empty()) {
+			auto todo = std::move(pending_patrol_); pending_patrol_.clear();
+			for (const auto& pp : todo) {
+				if (!has_generic_target_[pp.owner]) continue;
+				xy to = generic_target_[pp.owner];
+				for (unit_t* u : fn().find_units(pp.area)) {
+					if (u->owner != pp.owner || !movable_unit(u) || !fn().unit_is_at_elevation_flags(u, pp.elevation)) continue;
+					issue_move_order(u, Orders::Patrol, to);
+				}
+			}
+		}
+		const int f = st().current_frame;
+		if (f % 8 == 0) {
+			for (int r = 0; r < 8; ++r) {
+				if (!rescue_passive_[r]) continue;
+				std::vector<std::pair<unit_t*, int>> give;
+				for (unit_t& u : st().player_units[r]) {
+					if (fn().unit_dying(&u) || fn().us_hidden(&u) || fn().ut_turret(&u) || fn().ut_powerup(&u) || fn().ut_resource(&u) || is_spell_marker(&u)) continue;
+					rect box{u.sprite->position - xy{96, 96}, u.sprite->position + xy{96, 96}};
+					int rescuer = -1;
+					for (unit_t* n : fn().find_units_noexpand(box)) {
+						if (n->owner >= 8 || st().players[n->owner].controller != player_t::controller_occupied) continue;
+						if (fn().unit_dying(n) || fn().us_hidden(n) || fn().ut_turret(n) || fn().ut_powerup(n) || is_spell_marker(n)) continue;
+						rescuer = n->owner; break;
+					}
+					if (rescuer >= 0) give.push_back({&u, rescuer});
+				}
+				for (auto [u, to] : give) {
+					if (fn().unit_provides_space(u)) {
+						std::vector<unit_t*> cargo; for (unit_t* c : fn().loaded_units(u)) cargo.push_back(c);
+						for (unit_t* c : cargo) fn().trigger_give_unit_to(c, to);
+					}
+					fn().trigger_give_unit_to(u, to);
+				}
+			}
+		}
+		if (f % 30 == 0) {
+			for (int p = 0; p < 8; ++p) if (suicide_[p]) {
+				for (unit_t& u : st().player_units[p]) if (movable_unit(&u) && is_idle_unit(&u)) order_suicide_unit(&u, suicide_[p]);
+			}
+		}
+		if (f % 24 == 0 && !junkyard_.empty()) {
+			for (auto it = junkyard_.begin(); it != junkyard_.end();) {
+				unit_t* u = fn().get_unit(unit_id((uint16_t)*it));
+				if (!u || !movable_unit(u) || (u->owner < 8 && rescue_passive_[u->owner])) { it = junkyard_.erase(it); continue; }
+				if (is_idle_unit(u)) order_junkyard_unit(u);
+				++it;
+			}
 		}
 	}
 
@@ -395,7 +682,7 @@ private:
 		for (int i = 0; i < 8; ++i) for (auto& rt : running_[i]) {
 			for (const auto& c : rt.t->conditions) { if (c.type == 0) break; if (!conds.count(c.type)) seen.insert(std::string("condition ") + (c.type < 24 ? cname[c.type] : ("#" + std::to_string(c.type)).c_str())); }
 			for (const auto& a : rt.t->actions) { if (a.type == 0) break; if (!acts.count(a.type)) seen.insert(std::string("action ") + (a.type < 58 ? aname[a.type] : ("#" + std::to_string(a.type)).c_str()));
-				if ((a.type == chk::kAiScript || a.type == chk::kAiScriptAt) && !(a.group2_n >= 0x3069562b && a.group2_n <= 0x3769562b && (a.group2_n & 0xffffff) == 0x69562b)) {
+				if ((a.type == chk::kAiScript || a.type == chk::kAiScriptAt) && !is_utility_script(a.group2_n)) {
 					char id[5] = {(char)(a.group2_n & 0xff), (char)(a.group2_n >> 8 & 0xff), (char)(a.group2_n >> 16 & 0xff), (char)(a.group2_n >> 24), 0}; seen.insert(std::string("AI script '") + id + "' (no AI yet)"); } }
 		}
 		unsupported_.assign(seen.begin(), seen.end());
@@ -408,6 +695,10 @@ private:
 		for (int i = 0; i < 256; ++i) if (switches_[i]) add(i);
 		for (int p = 0; p < 12; ++p) for (int t = 0; t < 228; ++t) { if (deaths_[p][t]) { add(p * 1000 + t); add(deaths_[p][t]); } if (kills_[p][t]) { add(p * 1000 + t + 500); add(kills_[p][t]); } }
 		for (int p = 0; p < 12; ++p) for (int t = 0; t < 8; ++t) if (score_add_[p][t]) { add(p * 16 + t + 900000); add((uint32_t)score_add_[p][t]); }
+		for (int i = 0; i < 8; ++i) { add(suicide_[i]); add(rescue_passive_[i]); add(has_generic_target_[i]); add((uint32_t)generic_target_[i].x); add((uint32_t)generic_target_[i].y); }
+		add((uint32_t)pending_patrol_.size());
+		for (const auto& pp : pending_patrol_) { add(pp.owner); add(pp.area.from.x); add(pp.area.from.y); add(pp.area.to.x); add(pp.area.to.y); add(pp.elevation); }
+		add((uint32_t)junkyard_.size()); for (uint32_t uid : junkyard_) add(uid);
 		for (int i = 0; i < 8; ++i) for (auto& rt : running_[i]) { add(rt.flags); add(rt.index); }
 		if (behavior_hash) add(behavior_hash());
 		return v;

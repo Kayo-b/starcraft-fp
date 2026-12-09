@@ -56,6 +56,16 @@ description and the trigger code in `fp_parity.h` to see what it tests.
 | resources-most | Most and Least Resources after Set Resources | Victory | not checked | |
 | score | Set Score, Score, Highest and Lowest Score (custom), and Total | Victory | not checked | |
 | kills-score | a kill: Most Kills and the Kills score | Victory | not checked | |
+| ai-suicide | Suic sends computer units to attack enemies | Victory | not checked | |
+| ai-rescue | Rscu switches a computer player to Rescue Passive | Victory | not checked | |
+| ai-bunker | EnBk sends infantry into the closest Bunker | Victory | not checked | |
+| ai-transport | EnTr boards a transport and ExTr unloads it | Victory | not checked | |
+| ai-patrol | StTg sets the target and StPt patrols units there | Victory | not checked | |
+| ai-diplomacy | Ally and Enmy switch alliance for players with units in the location | Victory | not checked | |
+| ai-junkyard | JYDg makes units wander out of their location | Victory | not checked | |
+| ai-move-dt | MvTe moves Dark Templars to the location | Victory | not checked | |
+| ai-nuke | NuHe orders a Ghost to launch a Nuclear Strike from a ready Silo | Victory | not checked | |
+| ai-recall | ReHe orders an Arbiter to recall friendly units from the location | Victory | not checked | |
 
 ## Open questions the maps answer
 

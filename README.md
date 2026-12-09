@@ -67,8 +67,10 @@ shots, not to the map's other units of its type. The fog of war is on.
   in the game, strictly: a tie holds for nobody; scores: Units and Buildings are OpenBW's build scores, Kills and Razings the destroy
   score of what you killed, Custom, and their sums), and every action but two (victory/defeat/draw, text, transmissions, objectives,
   switches, the countdown timer, create / kill / remove / move / order / give units, deaths, resources, scores, invincibility, hit points,
-  energy, shields, hangar counts, alliances, comments). Camera, sound, portrait, pause and leaderboard actions do nothing in first person.
-  Not yet: AI scripts beyond shared vision (an AI script interpreter is roadmap row 9), and Set Doodad State: OpenBW runs no traps or
+  energy, shields, hangar counts (Carriers, Reavers and Nuclear Silos), alliances, comments, and all 34 trigger utility AI scripts
+  (shared vision on/off `+Vi0`..`-Vi7`, `Suic`/`SuiR`, `Rscu`, `Enmy`/`Ally`, `MvTe`, `EnBk`, `EnTr`/`ExTr`, `StTg`/`StPt`,
+  `JYDg`, `NuHe`, `HaHe`, `DWHe`, `ReHe`, `ClrC`, `VluA`). Camera, sound, portrait, pause and leaderboard actions do nothing in first person.
+  Not yet: campaign and melee town AI scripts (roadmap row 9.2), and Set Doodad State: OpenBW runs no traps or
   doors (a map holding a trap stops with an error, whatever its triggers). They are listed on the console when the map loads and skipped;
   such a condition is false.
 - **HUD**: the mission's messages (8 s each, at most 6), its objectives (top right; O hides and shows them), the countdown timer, and
@@ -115,7 +117,7 @@ shots, not to the map's other units of its type. The fog of war is on.
   sniper scope: the view zooms to a third of its field of view behind a scope mask (the mouse turns as finely), shots deal three
   times the damage at one and a half times the range and cool down twice as long, and you walk at half speed. The HUD shows the
   energy, CLOAKED and SCOPE.
-- **Parity with 1.16.1**: `build/parity_maps DATA_DIR BASE_MAP [OUT_DIR]` writes 16 small self-checking maps on the base map's terrain
+- **Parity with 1.16.1**: `build/parity_maps DATA_DIR BASE_MAP [OUT_DIR]` writes 32 small self-checking maps on the base map's terrain
   (Victory when a trigger behaves as our engine says, Defeat on a timeout). By default they go into the 1.16.1 install's
   `Maps/fp-parity/`. `fp_trigtest` plays them headless (all
   Victory); playing them in the real game is by hand, see [`docs/PARITY.md`](docs/PARITY.md). They hold Blizzard terrain: local only.
