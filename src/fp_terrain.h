@@ -37,7 +37,7 @@ using namespace bwgame;
 
 struct Terrain {
 	enum Kind : uint8_t { floor, cliff, obstacle, water, space, edge, apron }; // apron: the low, flat rest of a block cliff's band
-	enum Flags : uint8_t { ramp = 1, doodad = 2, very_high = 4, flat = 8 }; // flat: drawn as one level top (no split, no slope)
+	enum Flags : uint8_t { ramp = 1, doodad = 2, very_high = 4, flat = 8, standing_doodad = 16 }; // flat: drawn as one level top (no split, no slope)
 	struct Cell {
 		uint8_t kind = edge, level = 0, flags = 0, type = 0; // level: floor level, or the top level of a cliff
 		uint8_t band = 0, pad[3] = {0, 0, 0};                // cliffs: the band's depth in cells, foot to top (explicit padding: cells compare bytewise)
@@ -58,6 +58,17 @@ struct Terrain {
 
 	int w = 0, h = 0;
 	std::vector<Cell> cells;
+
+	// M5: placed standing map doodads (trees, pillars, spires, ruins) detected from cv5 groups >= 1024.
+	struct PlacedDoodad {
+		int tx = 0, ty = 0, dw = 0, dh = 0; // top-left map tile and dimensions in tiles
+		uint16_t doodad_id = 0;
+		float cx = 0, cy = 0, base_h = 0;   // world centre of unwalkable footprint and floor height (px)
+		float art_w = 0, art_h = 0;         // width and height (world px), refined from the rebuilt HD art
+		std::vector<uint16_t> megatiles;    // dw * dh megatile indices
+		std::vector<uint8_t> obs_mask;      // (dw*4) * (dh*4) minitile obstacle mask (1 = obstacle)
+	};
+	std::vector<PlacedDoodad> doodads;
 
 	// A straight wall through a cell: points p (cell units, 0..1 inside the cell) with nx*u + ny*v > c are side 1 (solid),
 	// the others side 0 (open); kind and height of each side. (nx, ny) has unit length and points into the solid side.
@@ -273,6 +284,70 @@ struct Terrain {
 				Cell& c = cells[idx(x, y)]; if (c.kind != obstacle) continue;
 				for (int k = 0; k < 4; ++k) { int nx = x + dx[k], ny = y + dy[k]; if (nx >= 0 && ny >= 0 && nx < w && ny < h && cells[idx(nx, ny)].kind == floor) c.h = std::max(c.h, cells[idx(nx, ny)].h); }
 			}
+		}
+		// M5: detect placed standing doodads from cv5 groups >= 1024 (row-contiguous blocks of dw x dh tiles).
+		// Ramps, cliffs, bridges and purely walkable ground decals stay part of the terrain; standing obstacle doodads
+		// flatten their terrain base plinth so the upright doodad art stands cleanly on its footprint without fighting a mound.
+		doodads.clear();
+		auto cv5_u16 = [&](size_t g, size_t off) -> uint16_t {
+			size_t p = g * 52 + off; return p + 1 < cv5.size() ? (uint16_t)(cv5[p] | cv5[p + 1] << 8) : 0;
+		};
+		const int th = (int)gs.map_tile_height;
+		std::vector<uint8_t> tile_used((size_t)tw * th, 0);
+		for (int ty = 0; ty < th; ++ty) for (int tx = 0; tx < tw; ++tx) {
+			if (tile_used[(size_t)ty * tw + tx]) continue;
+			tile_id t0 = gs.gfx_tiles.at((size_t)ty * tw + tx);
+			size_t g0 = t0.group_index();
+			if (g0 < 1024 || t0.subtile_index() != 0) continue;
+			uint16_t did = cv5_u16(g0, 12), dw = cv5_u16(g0, 14), dh = cv5_u16(g0, 16);
+			if (g0 > 1024 && cv5_u16(g0 - 1, 12) == did) continue; // not the first row of this doodad
+			if (dw < 1 || dh < 1 || dw > 6 || dh > 6 || tx + dw > tw || ty + dh > th) continue;
+			bool match = true;
+			std::vector<uint16_t> mts((size_t)dw * dh, 0);
+			for (int r = 0; r < dh && match; ++r) for (int c = 0; c < dw && match; ++c) {
+				if (tile_used[(size_t)(ty + r) * tw + (tx + c)]) { match = false; break; }
+				tile_id tr = gs.gfx_tiles.at((size_t)(ty + r) * tw + (tx + c));
+				if (tr.group_index() != g0 + (size_t)r || tr.subtile_index() != (size_t)c) { match = false; break; }
+				mts[(size_t)r * dw + c] = (uint16_t)gs.cv5.at(g0 + (size_t)r).mega_tile_index[c];
+			}
+			if (!match) continue;
+			int obs_n = 0, vh_n = 0, min_lv = 9, max_lv = -1;
+			bool bad_kind = false;
+			double sx = 0, sy = 0;
+			std::vector<uint8_t> om((size_t)(dw * 4) * (dh * 4), 0);
+			for (int my = 0; my < dh * 4 && !bad_kind; ++my) for (int mx = 0; mx < dw * 4; ++mx) {
+				const Cell& c = cells[idx(tx * 4 + mx, ty * 4 + my)];
+				if (c.kind == cliff || c.kind == apron || c.kind == water || c.kind == space || (c.flags & ramp)) { bad_kind = true; break; }
+				if (c.kind == floor) { min_lv = std::min(min_lv, (int)c.level); max_lv = std::max(max_lv, (int)c.level); }
+				else if (c.kind == obstacle) {
+					om[(size_t)my * (dw * 4) + mx] = 1;
+					++obs_n; if (c.flags & very_high) ++vh_n;
+					sx += (tx * 4 + mx + 0.5) * kCell; sy += (ty * 4 + my + 0.5) * kCell;
+					min_lv = std::min(min_lv, (int)c.level); max_lv = std::max(max_lv, (int)c.level);
+				}
+			}
+			if (bad_kind || obs_n < 4 || obs_n * 10 < dw * dh * 16 || max_lv > min_lv) continue;
+			float base_h = (float)((min_lv < 9 ? min_lv : 0) * level_h);
+			for (int r = 0; r < dh; ++r) for (int c = 0; c < dw; ++c) tile_used[(size_t)(ty + r) * tw + (tx + c)] = 1;
+			// Lower the doodad's terrain obstacle cells to a low plinth (>= adjacent floor) so the upright art stands cleanly.
+			for (int my = 0; my < dh * 4; ++my) for (int mx = 0; mx < dw * 4; ++mx) {
+				if (!om[(size_t)my * (dw * 4) + mx]) continue;
+				int gx = tx * 4 + mx, gy = ty * 4 + my;
+				Cell& c = cells[idx(gx, gy)];
+				c.flags |= standing_doodad;
+				float h0 = base_h + 2.0f;
+				for (int k = 0; k < 4; ++k) {
+					int nx = gx + dx[k], ny = gy + dy[k];
+					if (nx >= 0 && ny >= 0 && nx < w && ny < h && cells[idx(nx, ny)].kind == floor) h0 = std::max(h0, cells[idx(nx, ny)].h);
+				}
+				c.h = h0;
+			}
+			PlacedDoodad pd;
+			pd.tx = tx; pd.ty = ty; pd.dw = dw; pd.dh = dh; pd.doodad_id = did;
+			pd.cx = (float)(sx / obs_n); pd.cy = (float)(sy / obs_n); pd.base_h = base_h;
+			pd.art_w = (float)(dw * 32); pd.art_h = (float)(vh_n > 0 ? kObstacleHigh : std::max(36.0, dh * 28.0));
+			pd.megatiles = std::move(mts); pd.obs_mask = std::move(om);
+			doodads.push_back(std::move(pd));
 		}
 		build_shape();
 	}

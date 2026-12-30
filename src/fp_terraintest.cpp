@@ -68,10 +68,13 @@ int main(int argc, char** argv) {
 			}
 			check(step == 0, "walkable neighbours never jump more than 0.6 level (ramps are slopes; " + std::to_string(step) + " jumps)");
 			Terrain t2; t2.build(st, fn);
-			bool same = t2.w == t.w && t2.h == t.h && std::memcmp(t2.cells.data(), t.cells.data(), t.cells.size() * sizeof(Terrain::Cell)) == 0;
-			check(same, "building the model twice gives the same cells");
+			bool same = t2.w == t.w && t2.h == t.h && std::memcmp(t2.cells.data(), t.cells.data(), t.cells.size() * sizeof(Terrain::Cell)) == 0 && t2.doodads.size() == t.doodads.size();
+			check(same, "building the model twice gives the same cells and doodads");
+			int dood_bad = 0;
+			for (const auto& d : t.doodads) if (d.dw < 1 || d.dh < 1 || d.art_w <= 0 || d.art_h <= 0 || d.megatiles.size() != (size_t)d.dw * d.dh) ++dood_bad;
+			check(dood_bad == 0, "standing map doodads have valid footprints and heights (" + std::to_string(t.doodads.size()) + " found, " + std::to_string(dood_bad) + " bad)");
 			std::cout << "  kinds: floor " << kinds[Terrain::floor] << " (ramp " << ramps << "), cliff " << kinds[Terrain::cliff] << ", obstacle " << kinds[Terrain::obstacle]
-				<< ", water " << kinds[Terrain::water] << ", space " << kinds[Terrain::space] << "\n";
+				<< ", water " << kinds[Terrain::water] << ", space " << kinds[Terrain::space] << ", doodads " << t.doodads.size() << "\n";
 		}
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "TERRAINTEST FAILED" : "TERRAINTEST PASSED") << "\n";
