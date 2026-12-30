@@ -121,7 +121,9 @@ public:
 		grid_.assign((size_t)mw_ * mh_, 0);
 		for (int y = 0; y < mh_; ++y) for (int x = 0; x < mw_; ++x)
 			if (terrain_.walkable(x, y)) grid_[(size_t)y * mw_ + x] = (uint8_t)(terrain_.at(x, y).level + 1);
+		build_doodads();
 	}
+	int standing_doodads() const { return (int)doodad_quads_.size(); }
 	const Terrain& terrain() const { return terrain_; }
 	int cell_at(int cx, int cy) const { return (cx < 0 || cy < 0 || cx >= mw_ || cy >= mh_) ? 0 : grid_[(size_t)cy * mw_ + cx]; }
 	bool can_stand(double x, double y, double r) const {
@@ -366,8 +368,8 @@ public:
 		for (auto& vi : vis) {
 			const UnitView& un = units_[vi.idx];
 			if (un.model) continue;
-			if (un.look == UnitView::kPlain && !un.warp) opaque.push_back({vi.depth, vi.sx, vi.idx, false});
-			else trans.push_back({vi.depth, vi.sx, vi.idx, false});
+			if (un.look == UnitView::kPlain && !un.warp) opaque.push_back({vi.depth, vi.sx, vi.idx, 0});
+			else trans.push_back({vi.depth, vi.sx, vi.idx, 0});
 		}
 		for (size_t i = 0; i < extras_.size(); ++i) {
 			const ExtraSprite& ex = extras_[i];
@@ -375,8 +377,16 @@ public:
 			double depth = rx * v.dirx + ry * v.diry - ex.depth_bias;
 			if (depth < 4 || depth > p_.view_dist) continue;
 			double sx = W_ / 2.0 + (rx * (-v.diry) + ry * v.dirx) / depth * v.proj;
-			if (ex.blend == ExtraSprite::kNormal && ex.alpha == 255) opaque.push_back({depth, sx, (int)i, true});
-			else trans.push_back({depth, sx, (int)i, true});
+			if (ex.blend == ExtraSprite::kNormal && ex.alpha == 255) opaque.push_back({depth, sx, (int)i, 1});
+			else trans.push_back({depth, sx, (int)i, 1});
+		}
+		for (size_t i = 0; i < doodad_quads_.size(); ++i) {
+			const DoodadQuad& dq = doodad_quads_[i];
+			double rx = dq.cx - cam.x, ry = dq.cy - cam.y;
+			double depth = rx * v.dirx + ry * v.diry;
+			if (depth < 4 || depth > p_.view_dist) continue;
+			double sx = W_ / 2.0 + (rx * (-v.diry) + ry * v.dirx) / depth * v.proj;
+			opaque.push_back({depth, sx, (int)i, 2});
 		}
 		std::sort(opaque.begin(), opaque.end(), [](const VisItem& a, const VisItem& b) { return a.depth < b.depth; }); // near -> far
 		std::sort(trans.begin(), trans.end(), [](const VisItem& a, const VisItem& b) { return a.depth > b.depth; });   // far -> near
@@ -393,11 +403,12 @@ public:
 			szbuf.resize((size_t)H_ * bw);
 			for (int y = 0; y < H_; ++y) std::memcpy(&szbuf[(size_t)y * bw], &zbuf_[(size_t)y * W_ + xa], (size_t)bw * sizeof(float));
 			for (const auto& it : opaque) {
-				if (!it.extra) sprite(cam, units_[it.idx], it.depth, it.sx, v, fb, xa, xb, szbuf.data(), bw, true);
-				else draw_extra(cam, extras_[it.idx], it.depth, it.sx, v, fb, xa, xb, szbuf.data(), bw, true);
+				if (it.kind == 0) sprite(cam, units_[it.idx], it.depth, it.sx, v, fb, xa, xb, szbuf.data(), bw, true);
+				else if (it.kind == 1) draw_extra(cam, extras_[it.idx], it.depth, it.sx, v, fb, xa, xb, szbuf.data(), bw, true);
+				else draw_doodad(doodad_quads_[it.idx], it.depth, it.sx, v, fb, xa, xb, szbuf.data(), bw);
 			}
 			for (const auto& it : trans) {
-				if (!it.extra) sprite(cam, units_[it.idx], it.depth, it.sx, v, fb, xa, xb, szbuf.data(), bw, false);
+				if (it.kind == 0) sprite(cam, units_[it.idx], it.depth, it.sx, v, fb, xa, xb, szbuf.data(), bw, false);
 				else draw_extra(cam, extras_[it.idx], it.depth, it.sx, v, fb, xa, xb, szbuf.data(), bw, false);
 			}
 		};
@@ -488,9 +499,147 @@ private:
 	}
 	struct View { double dirx, diry, planex, planey, proj, horizon; double eye_h; }; // eye_h: eye height above level-0 ground (px)
 	struct Vis { double depth, sx; int idx; };
-	struct VisItem { double depth, sx; int idx; bool extra; };
+	struct VisItem { double depth, sx; int idx; uint8_t kind; }; // 0 unit sprite, 1 extra sprite, 2 standing doodad
 	struct Draw { const AnimSprite* sp; int frame; bool flip; int x0, x1, y0, y1; double wpx, hpx; };
 	struct PShadow { const ShadowDecal* dec; double depth, flh; int x0, x1, y0, y1; };
+	// M5: rebuilt upright art for a placed map doodad, extracted from its HD megatiles with surrounding ground keyed out.
+	struct DoodadQuad {
+		double cx, cy, base_h, w_world, h_world;
+		int w = 0, h = 0;
+		std::vector<uint32_t> px; // 0xAARRGGBB
+	};
+	void build_doodads() {
+		doodad_quads_.clear();
+		const int tw = (int)gs_.map_tile_width, th = (int)gs_.map_tile_height;
+		for (Terrain::PlacedDoodad& pd : terrain_.doodads) {
+			const int W = pd.dw * 64, H = pd.dh * 64, mw = pd.dw * 4, mh = pd.dh * 4;
+			// Sample surrounding walkable ground colour distribution (mean and spread) to key out baked floor corners.
+			double gr = 0, gg = 0, gb = 0; int gn = 0;
+			std::vector<std::array<uint8_t, 3>> gsamples;
+			for (int ty = std::max(0, pd.ty - 1); ty <= std::min(th - 1, pd.ty + pd.dh); ++ty)
+				for (int tx = std::max(0, pd.tx - 1); tx <= std::min(tw - 1, pd.tx + pd.dw); ++tx) {
+					if (tx >= pd.tx && tx < pd.tx + pd.dw && ty >= pd.ty && ty < pd.ty + pd.dh) continue;
+					for (int my = 0; my < 4; my += 2) for (int mx = 0; mx < 4; mx += 2) {
+						if (!terrain_.walkable(tx * 4 + mx, ty * 4 + my)) continue;
+						uint8_t c[3]; tile_sample((tx * 4 + mx + 0.5) * 8.0, (ty * 4 + my + 0.5) * 8.0, c);
+						gr += c[0]; gg += c[1]; gb += c[2]; ++gn; gsamples.push_back({c[0], c[1], c[2]});
+					}
+				}
+			if (gn == 0) { gr = avg_[0]; gg = avg_[1]; gb = avg_[2]; } else { gr /= gn; gg /= gn; gb /= gn; }
+			double spread = 24.0;
+			if (!gsamples.empty()) {
+				double s = 0; for (auto& g : gsamples) s += std::fabs(g[0] - gr) + std::fabs(g[1] - gg) + std::fabs(g[2] - gb);
+				spread = std::max(18.0, std::min(65.0, s / gsamples.size()));
+			}
+			// Sample half-HD RGB of all tiles in the doodad's cv5 block.
+			std::vector<uint8_t> rgb((size_t)W * H * 3);
+			for (int r = 0; r < pd.dh; ++r) for (int c = 0; c < pd.dw; ++c) {
+				size_t mt = pd.megatiles[(size_t)r * pd.dw + c];
+				for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
+					uint8_t t[3]; tiles_->sample(mt, x * 2 + 1, y * 2 + 1, t);
+					size_t o = ((size_t)(r * 64 + y) * W + (c * 64 + x)) * 3;
+					rgb[o] = t[0]; rgb[o + 1] = t[1]; rgb[o + 2] = t[2];
+				}
+			}
+			// For each minitile column, find the southernmost and northernmost obstacle minitile (oblique tops project north).
+			std::vector<int> col_lo(mw, mh), col_hi(mw, -1);
+			for (int my = 0; my < mh; ++my) for (int mx = 0; mx < mw; ++mx) if (pd.obs_mask[(size_t)my * mw + mx]) {
+				col_lo[mx] = std::min(col_lo[mx], my); col_hi[mx] = std::max(col_hi[mx], my);
+			}
+			std::vector<uint8_t> fg((size_t)W * H, 0);
+			const double thr_in = std::max(28.0, spread * 1.45), thr_out = std::max(46.0, spread * 2.2);
+			for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+				int mx = x / 16, my = y / 16;
+				bool obs = pd.obs_mask[(size_t)my * mw + mx] != 0;
+				bool interior = obs && mx > 0 && my > 0 && mx + 1 < mw && my + 1 < mh
+					&& pd.obs_mask[(size_t)my * mw + mx - 1] && pd.obs_mask[(size_t)my * mw + mx + 1]
+					&& pd.obs_mask[(size_t)(my - 1) * mw + mx] && pd.obs_mask[(size_t)(my + 1) * mw + mx];
+				bool north_of_obs = !obs && col_hi[mx] >= 0 && my < col_hi[mx];
+				size_t o = ((size_t)y * W + x) * 3;
+				double diff = std::fabs(rgb[o] - gr) + std::fabs(rgb[o + 1] - gg) + std::fabs(rgb[o + 2] - gb);
+				if (interior || (obs && diff > thr_in) || (north_of_obs && diff > thr_out)) fg[(size_t)y * W + x] = 1;
+			}
+			// Keep only 4-connected foreground components anchored in the unwalkable obstacle footprint.
+			std::vector<int> comp((size_t)W * H, -1); std::vector<int> stack;
+			std::vector<uint8_t> keep((size_t)W * H, 0);
+			int cid = 0;
+			for (int y0 = 0; y0 < H; ++y0) for (int x0 = 0; x0 < W; ++x0) {
+				size_t p0 = (size_t)y0 * W + x0;
+				if (!fg[p0] || comp[p0] >= 0) continue;
+				int id = cid++; int obs_px = 0; std::vector<size_t> pts;
+				stack.push_back((int)p0); comp[p0] = id;
+				while (!stack.empty()) {
+					int p = stack.back(); stack.pop_back(); pts.push_back((size_t)p);
+					int px = p % W, py = p / W;
+					if (pd.obs_mask[(size_t)(py / 16) * mw + (px / 16)]) ++obs_px;
+					const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+					for (int k = 0; k < 4; ++k) {
+						int nx = px + dx[k], ny = py + dy[k];
+						if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+						size_t np = (size_t)ny * W + nx;
+						if (fg[np] && comp[np] < 0) { comp[np] = id; stack.push_back((int)np); }
+					}
+				}
+				if (obs_px >= 24 && (int)pts.size() >= 64) for (size_t p : pts) keep[p] = 1;
+			}
+			// Fill 1-px interior pinholes and compute tight bounding box.
+			std::vector<uint8_t> closed = keep;
+			int bx0 = W, bx1 = 0, by0 = H, by1 = 0, count = 0;
+			for (int y = 1; y + 1 < H; ++y) for (int x = 1; x + 1 < W; ++x) {
+				size_t p = (size_t)y * W + x;
+				if (!keep[p] && (keep[p - 1] + keep[p + 1] + keep[p - W] + keep[p + W]) >= 3) closed[p] = 1;
+			}
+			for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) if (closed[(size_t)y * W + x]) {
+				bx0 = std::min(bx0, x); bx1 = std::max(bx1, x + 1); by0 = std::min(by0, y); by1 = std::max(by1, y + 1); ++count;
+			}
+			int cw = bx1 - bx0, ch = by1 - by0;
+			if (cw < 16 || ch < 16 || count < 128) continue;
+			DoodadQuad dq;
+			dq.cx = pd.cx; dq.cy = pd.cy; dq.base_h = pd.base_h;
+			dq.w = cw; dq.h = ch;
+			dq.w_world = cw * 0.5; dq.h_world = ch * 0.5;
+			pd.art_w = (float)dq.w_world; pd.art_h = (float)dq.h_world;
+			dq.px.assign((size_t)cw * ch, 0);
+			for (int y = 0; y < ch; ++y) for (int x = 0; x < cw; ++x) {
+				int sx = bx0 + x, sy = by0 + y; size_t p = (size_t)sy * W + sx;
+				if (!closed[p]) continue;
+				bool edge = sx == 0 || sy == 0 || sx + 1 == W || sy + 1 == H || !closed[p - 1] || !closed[p + 1] || !closed[p - W] || !closed[p + W];
+				uint32_t a = edge ? 185u : 255u;
+				dq.px[(size_t)y * cw + x] = a << 24 | (uint32_t)rgb[p * 3] << 16 | (uint32_t)rgb[p * 3 + 1] << 8 | rgb[p * 3 + 2];
+			}
+			doodad_quads_.push_back(std::move(dq));
+		}
+	}
+	void draw_doodad(const DoodadQuad& dq, double depth, double sxc, const View& v, uint32_t* fb, int xa, int xb, float* szbuf, int bw) const {
+		double base = v.horizon + (v.eye_h - dq.base_h) * v.proj / depth;
+		Draw d{}; d.wpx = dq.w_world * v.proj / depth; d.hpx = dq.h_world * v.proj / depth;
+		d.x0 = (int)(sxc - d.wpx * 0.5); d.x1 = (int)(sxc + d.wpx * 0.5);
+		d.y0 = (int)(base - d.hpx); d.y1 = (int)base;
+		clamp_draw(d, true);
+		int x0 = std::max(xa, d.x0), x1 = std::min(xb, d.x1), y0 = std::max(0, d.y0), y1 = std::min(H_, d.y1);
+		if (x0 >= x1 || y0 >= y1) return;
+		const double maxd = p_.view_dist, inv_maxd = 1.0 / maxd, fog_from = 0.4 * maxd, inv_fog = 1.0 / (0.6 * maxd);
+		const double fdim = fog_.empty() ? 1.0 : (double)fog_at(dq.cx, dq.cy);
+		const double shade = (1.0 - 0.4 * std::min(1.0, depth * inv_maxd)) * fdim;
+		const double fog_f = depth <= fog_from ? 0.0 : std::min(1.0, (depth - fog_from) * inv_fog);
+		for (int x = x0; x < x1; ++x) {
+			double u = (x - d.x0 + 0.5) / std::max(1.0, d.wpx);
+			int tx = std::max(0, std::min(dq.w - 1, (int)(u * dq.w)));
+			for (int y = y0; y < y1; ++y) {
+				size_t si = (size_t)y * bw + (x - xa);
+				if (depth > szbuf[si]) continue;
+				double vv = (y - d.y0 + 0.5) / std::max(1.0, d.hpx);
+				int ty = std::max(0, std::min(dq.h - 1, (int)(vv * dq.h)));
+				uint32_t c = dq.px[(size_t)ty * dq.w + tx];
+				int a = (int)(c >> 24); if (a < 128) continue;
+				double r = ((c >> 16) & 255) * shade, g = ((c >> 8) & 255) * shade, b = (c & 255) * shade;
+				if (fog_f > 0) { double k = 1.0 - fog_f; r = r * k + kFog[0] * fog_f; g = g * k + kFog[1] * fog_f; b = b * k + kFog[2] * fog_f; }
+				uint32_t& out = fb[(size_t)y * W_ + x];
+				if (a < 240) out = alpha_blend(r, g, b, a, out);
+				else { out = pack(r, g, b); szbuf[si] = (float)depth; }
+			}
+		}
+	}
 	static uint32_t pack(double r, double g, double b) { return 0xFF000000u | ((uint32_t)std::min(255.0, std::max(0.0, r)) << 16) | ((uint32_t)std::min(255.0, std::max(0.0, g)) << 8) | (uint32_t)std::min(255.0, std::max(0.0, b)); }
 
 	// Project visible floor shadows once per frame; draw_shadows darkens terrain pixels whose world point lands in them.
@@ -1103,6 +1252,7 @@ private:
 	int W_, H_; RenderParams p_; const HdTiles* tiles_;
 	Terrain terrain_; int mw_ = 0, mh_ = 0; std::vector<uint8_t> grid_; double avg_[3] = {0, 0, 0};
 	std::vector<UnitView> units_; std::vector<ExtraSprite> extras_; std::vector<ShadowDecal> shadows_; std::vector<PShadow> pshadows_;
+	std::vector<DoodadQuad> doodad_quads_;
 	std::vector<int> by_sprite_; std::vector<uint8_t> unit_sprite_;
 	std::vector<float> zbuf_; // per-pixel depth of the terrain and models (kFar for sky and fog)
 	std::vector<int32_t> idbuf_;                             // per pixel: the units_ index of the model drawn there, -2 static model, -1 none
