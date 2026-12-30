@@ -30,6 +30,7 @@ struct UnitView {
 	const unit_t* src = nullptr; // the unit drawn (also an undetected one); null for a remembered building
 	double hp_frac = 1, shield_frac = 0; // 0..1 of the unit type's maximum; shield_frac is 0 for units without shields
 	const M3Model* model = nullptr; double mscale = 0, myaw = 0; // drawn as this 3D model (px per model unit, yaw) instead of a sprite
+	int anim_seq = -1; float anim_ms = 0; // M3.6: animated sequence index and time (ms) driven by OpenBW state
 	// Fog of war: brightness where it stands (Renderer::fog_at), and how it is drawn: plain, see-through (a cloaked unit
 	// the viewer sees: its own, or detected), or as a shimmer (an enemy's cloaked unit, undetected).
 	enum Look { kPlain, kSeeThrough, kShimmer };
@@ -207,7 +208,19 @@ public:
 					b.model = m; b.mscale = std::sqrt(pw * ph / (mw * md)); b.myaw = 0;
 				} else if (model_mode_ >= 2) if (const M3Model* m = models_->for_mobile(u->unit_type->id)) {
 					// headings run clockwise from north (64 = east); a model faces south at yaw 0
-					b.model = m; b.mscale = kUnitModelScale; b.myaw = fn_.direction_index(u->heading) * (2 * 3.14159265358979323846 / 256) + 3.14159265358979323846;
+					b.model = m; b.mscale = unit_model_scale(u->unit_type->id); b.myaw = fn_.direction_index(u->heading) * (2 * 3.14159265358979323846 / 256) + 3.14159265358979323846;
+					if (m->has_skeleton()) {
+						int sq = m->seq_stand;
+						if ((u->ground_weapon_cooldown > 0 || u->air_weapon_cooldown > 0) && m->seq_attack >= 0) sq = m->seq_attack;
+						else if (u->current_speed.raw_value > 0 && m->seq_walk >= 0) sq = m->seq_walk;
+						if (sq >= 0) {
+							const auto& s = m->seqs[sq];
+							float dur = std::max(100.0f, (float)(s.end_ms - s.start_ms));
+							float phase = (float)((fn_.get_unit_id(u).index() * 137) % 1000);
+							b.anim_seq = sq;
+							b.anim_ms = s.start_ms + std::fmod((float)((st_.current_frame + between) * (1000.0 / 24.0)) + phase, dur);
+						}
+					}
 				}
 			}
 			if (foe && look == UnitView::kPlain && fn_.u_grounded_building(u)) remember(u, units_.back());
@@ -704,10 +717,11 @@ private:
 	// Models: transform every drawn triangle to the screen once per frame (back faces culled, clipped at the near plane).
 	void prepare_models(const Camera& cam, const unit_t* hide, const View& v) {
 		tris_.clear();
-		struct Inst { const M3Model* m; double x, y, s, yaw; int id, owner; double dim; };
+		struct Inst { const M3Model* m; double x, y, alt, s, yaw; int id, owner; double dim; int anim_seq; float anim_ms; };
 		std::vector<Inst> inst;
-		for (size_t i = 0; i < units_.size(); ++i) if (units_[i].model && (!hide || units_[i].ptr != hide)) inst.push_back({units_[i].model, units_[i].x, units_[i].y, units_[i].mscale, units_[i].myaw, (int)i, units_[i].owner, units_[i].dim});
-		for (auto& sm : statics_) inst.push_back({sm.m, sm.x, sm.y, sm.scale, sm.yaw, -2, sm.owner, 1.0});
+		for (size_t i = 0; i < units_.size(); ++i) if (units_[i].model && (!hide || units_[i].ptr != hide))
+			inst.push_back({units_[i].model, units_[i].x, units_[i].y, units_[i].altitude, units_[i].mscale, units_[i].myaw, (int)i, units_[i].owner, units_[i].dim, units_[i].anim_seq, units_[i].anim_ms});
+		for (auto& sm : statics_) inst.push_back({sm.m, sm.x, sm.y, 0.0, sm.scale, sm.yaw, -2, sm.owner, 1.0, -1, 0.0f});
 		// cull whole models behind the camera, beyond the view distance or outside the view
 		inst.erase(std::remove_if(inst.begin(), inst.end(), [&](const Inst& in) {
 			const M3Model& m = *in.m; double r = in.s * std::max({std::fabs(m.lo[0]), std::fabs(m.hi[0]), std::fabs(m.lo[1]), std::fabs(m.hi[1]), std::fabs(m.hi[2])}) * 1.5;
@@ -719,13 +733,30 @@ private:
 		struct CV { double lat, up, depth, u, v, l; };
 		const double near = 2.0, L[3] = {-0.35, 0.55, 0.76}; // light from the south-west, above (map axes: x east, y south, up)
 		auto build = [&](const Inst& in, std::vector<CV>& cv, std::vector<STri>& out) {
-			const M3Model& m = *in.m; double cs = std::cos(in.yaw), sn = std::sin(in.yaw), ground = terrain_.floor_height(in.x, in.y), s = in.s;
+			const M3Model& m = *in.m; double cs = std::cos(in.yaw), sn = std::sin(in.yaw), ground = terrain_.floor_height(in.x, in.y) + in.alt, s = in.s;
+			std::vector<M3Model::Mat4> skin;
+			const bool skinned = in.anim_seq >= 0 && m.has_skeleton();
+			if (skinned) m.evaluate_skin(in.anim_seq, in.anim_ms, skin);
 			cv.resize(m.verts.size());
-			for (size_t k = 0; k < m.verts.size(); ++k) { // each vertex once: to camera space
+			for (size_t k = 0; k < m.verts.size(); ++k) { // each vertex once: skin (when animated) and transform to camera space
 				const M3Model::Vertex& p = m.verts[k];
-				double mx = p.x * s, my = -p.y * s; // SC2's y points north, the map's south
-				double wx = in.x + mx * cs - my * sn, wy = in.y + mx * sn + my * cs, wh = ground + p.z * s;
-				double nx = p.nx * cs + p.ny * sn, ny = p.nx * sn - p.ny * cs, nz = p.nz, nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+				float vx = p.x, vy = p.y, vz = p.z, vnx = p.nx, vny = p.ny, vnz = p.nz;
+				if (skinned) {
+					vx = vy = vz = vnx = vny = vnz = 0;
+					for (int b = 0; b < 4; ++b) {
+						float w = p.weight[b]; if (w <= 0) continue;
+						const M3Model::Mat4& M = skin[p.bone[b]];
+						vx += w * (M.m[0]*p.x + M.m[1]*p.y + M.m[2]*p.z + M.m[3]);
+						vy += w * (M.m[4]*p.x + M.m[5]*p.y + M.m[6]*p.z + M.m[7]);
+						vz += w * (M.m[8]*p.x + M.m[9]*p.y + M.m[10]*p.z + M.m[11]);
+						vnx += w * (M.m[0]*p.nx + M.m[1]*p.ny + M.m[2]*p.nz);
+						vny += w * (M.m[4]*p.nx + M.m[5]*p.ny + M.m[6]*p.nz);
+						vnz += w * (M.m[8]*p.nx + M.m[9]*p.ny + M.m[10]*p.nz);
+					}
+				}
+				double mx = vx * s, my = -vy * s; // SC2's y points north, the map's south
+				double wx = in.x + mx * cs - my * sn, wy = in.y + mx * sn + my * cs, wh = ground + vz * s;
+				double nx = vnx * cs + vny * sn, ny = vnx * sn - vny * cs, nz = vnz, nl = std::sqrt(nx * nx + ny * ny + nz * nz);
 				double dx = wx - cam.x, dy = wy - cam.y;
 				cv[k] = CV{-dx * v.diry + dy * v.dirx, wh - v.eye_h, dx * v.dirx + dy * v.diry, p.u, p.v, (0.55 + 0.6 * std::max(0.0, (nx * L[0] + ny * L[1] + nz * L[2]) / std::max(1e-6, nl))) * in.dim};
 			}
@@ -760,6 +791,7 @@ private:
 							if (std::floor(t.minx + 0.5f) == std::floor(t.maxx + 0.5f) && std::floor(t.minx - 0.5f) == std::floor(t.maxx - 0.5f)) continue;
 						}
 						t.tex = tex; t.emis = emis; t.emis_mult = b.emis_mult; t.alpha_test = b.alpha_test; t.two_sided = b.two_sided; t.id = in.id; t.owner = in.owner;
+						t.fb_r = m.fallback_rgb[0]; t.fb_g = m.fallback_rgb[1]; t.fb_b = m.fallback_rgb[2];
 						out.push_back(t);
 					}
 				}
@@ -802,7 +834,7 @@ private:
 					float d = 1.0f / iz; size_t i = (size_t)py * W_ + px;
 					if (d >= zbuf_[i]) continue;
 					const float w0_ = cw0, w1_ = cw1, w2_ = cw2;
-					double r = 150, g = 150, b = 150;
+					double r = t.fb_r, g = t.fb_g, b = t.fb_b;
 					if (t.tex) {
 						float u = (w0_ * t.uz[0] + w1_ * t.uz[1] + w2_ * t.uz[2]) * d, vv = (w0_ * t.vz[0] + w1_ * t.vz[1] + w2_ * t.vz[2]) * d;
 						uint32_t c = t.tex->sample(u, vv); int a = (int)(c >> 24);
@@ -1346,7 +1378,7 @@ private:
 		return {t.px + (t.x - t.px) * between, t.py + (t.y - t.py) * between};
 	}
 	// One screen-space triangle of a model, ready to rasterise: x, y, 1/depth and u/depth, v/depth, light per corner.
-	struct STri { float x[3], y[3], iz[3], uz[3], vz[3], l[3]; const M3Texture* tex; const M3Texture* emis; float emis_mult; bool alpha_test, two_sided; int id, owner; float minx, maxx; };
+	struct STri { float x[3], y[3], iz[3], uz[3], vz[3], l[3]; const M3Texture* tex; const M3Texture* emis; float emis_mult; bool alpha_test, two_sided; int id, owner; float minx, maxx; uint8_t fb_r, fb_g, fb_b; };
 	std::vector<STri> tris_;
 };
 

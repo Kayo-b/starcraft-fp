@@ -3,6 +3,7 @@
 // come from a local SC2 mod (SC Evo Complete) and are never committed. Read-only.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -11,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace fp {
@@ -111,12 +113,153 @@ private:
 };
 
 struct M3Model {
-	struct Vertex { float x, y, z, nx, ny, nz, u, v; };
+	struct Vertex { float x, y, z, nx, ny, nz, u, v; uint16_t bone[4] = {0, 0, 0, 0}; float weight[4] = {1, 0, 0, 0}; };
 	struct Batch { uint32_t first = 0, count = 0; int tex = -1, emis = -1; float emis_mult = 1; bool two_sided = false, alpha_test = false; }; // emis: glow texture added on top
+	struct Mat4 {
+		float m[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+		static Mat4 mul(const Mat4& a, const Mat4& b) {
+			Mat4 r{};
+			for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {
+				float s = 0; for (int k = 0; k < 4; ++k) s += a.m[i * 4 + k] * b.m[k * 4 + j];
+				r.m[i * 4 + j] = s;
+			}
+			return r;
+		}
+	};
+	struct Bone {
+		int16_t parent = -1;
+		float loc[3] = {0, 0, 0}, rot[4] = {0, 0, 0, 1}, scl[3] = {1, 1, 1};
+		uint32_t loc_id = 0, rot_id = 0, scl_id = 0;
+		Mat4 iref;
+	};
+	struct Track3 { std::vector<int32_t> times; std::vector<std::array<float, 3>> vals; };
+	struct Track4 { std::vector<int32_t> times; std::vector<std::array<float, 4>> vals; };
+	struct Sequence {
+		std::string name; uint32_t start_ms = 0, end_ms = 0;
+		std::unordered_map<uint32_t, Track3> t3;
+		std::unordered_map<uint32_t, Track4> t4;
+	};
 	std::vector<Vertex> verts; std::vector<uint32_t> idx; std::vector<Batch> batches; std::vector<M3Texture> tex;
+	std::vector<std::string> tex_names;
+	std::vector<Bone> bones; std::vector<Sequence> seqs;
+	int seq_stand = -1, seq_walk = -1, seq_attack = -1, seq_death = -1;
 	float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0}; // bounds of the drawn (opaque) geometry, model units
+	uint8_t fallback_rgb[3] = {120, 120, 120}; // average colour of loaded diffuse textures, for batches referencing missing SC2 base textures
 	int skipped = 0;                            // batches not drawn (non-opaque materials: glows, effects)
 	bool ok = false; std::string error;
+
+	bool has_skeleton() const { return !bones.empty() && !seqs.empty(); }
+	int find_sequence(const std::string& name, bool prefix = false) const {
+		for (size_t i = 0; i < seqs.size(); ++i) if (seqs[i].name == name) return (int)i;
+		if (prefix) for (size_t i = 0; i < seqs.size(); ++i) if (seqs[i].name.rfind(name, 0) == 0) return (int)i;
+		return -1;
+	}
+	static std::array<float, 3> sample3(const Track3& tr, float t) {
+		if (tr.vals.empty()) return {0, 0, 0};
+		if (tr.times.empty() || t <= tr.times.front()) return tr.vals.front();
+		if (t >= tr.times.back()) return tr.vals.back();
+		auto it = std::upper_bound(tr.times.begin(), tr.times.end(), (int32_t)t);
+		size_t j = (size_t)(it - tr.times.begin()) - 1;
+		size_t j1 = std::min(j + 1, tr.vals.size() - 1);
+		float dt = (float)std::max(1, tr.times[std::min(j + 1, tr.times.size() - 1)] - tr.times[j]);
+		float a = std::max(0.f, std::min(1.f, (t - tr.times[j]) / dt));
+		return {tr.vals[j][0] + (tr.vals[j1][0] - tr.vals[j][0]) * a,
+		        tr.vals[j][1] + (tr.vals[j1][1] - tr.vals[j][1]) * a,
+		        tr.vals[j][2] + (tr.vals[j1][2] - tr.vals[j][2]) * a};
+	}
+	static std::array<float, 4> sample4(const Track4& tr, float t) {
+		if (tr.vals.empty()) return {0, 0, 0, 1};
+		if (tr.times.empty() || t <= tr.times.front()) return tr.vals.front();
+		if (t >= tr.times.back()) return tr.vals.back();
+		auto it = std::upper_bound(tr.times.begin(), tr.times.end(), (int32_t)t);
+		size_t j = (size_t)(it - tr.times.begin()) - 1;
+		size_t j1 = std::min(j + 1, tr.vals.size() - 1);
+		float dt = (float)std::max(1, tr.times[std::min(j + 1, tr.times.size() - 1)] - tr.times[j]);
+		float a = std::max(0.f, std::min(1.f, (t - tr.times[j]) / dt));
+		auto v0 = tr.vals[j], v1 = tr.vals[j1];
+		float dot = v0[0]*v1[0] + v0[1]*v1[1] + v0[2]*v1[2] + v0[3]*v1[3];
+		if (dot < 0) for (int k = 0; k < 4; ++k) v1[k] = -v1[k];
+		return {v0[0] + (v1[0] - v0[0]) * a, v0[1] + (v1[1] - v0[1]) * a,
+		        v0[2] + (v1[2] - v0[2]) * a, v0[3] + (v1[3] - v0[3]) * a};
+	}
+	void evaluate_skin(int seq_idx, float time_ms, std::vector<Mat4>& skin) const {
+		const size_t nb = bones.size();
+		skin.resize(nb);
+		if (nb == 0) return;
+		const Sequence* sq = (seq_idx >= 0 && seq_idx < (int)seqs.size()) ? &seqs[seq_idx] : nullptr;
+		std::vector<Mat4> A(nb);
+		for (size_t b = 0; b < nb; ++b) {
+			const Bone& bn = bones[b];
+			std::array<float, 3> loc = {bn.loc[0], bn.loc[1], bn.loc[2]};
+			std::array<float, 4> rot = {bn.rot[0], bn.rot[1], bn.rot[2], bn.rot[3]};
+			std::array<float, 3> scl = {bn.scl[0], bn.scl[1], bn.scl[2]};
+			if (sq) {
+				if (auto it = sq->t3.find(bn.loc_id); it != sq->t3.end()) loc = sample3(it->second, time_ms);
+				if (auto it = sq->t4.find(bn.rot_id); it != sq->t4.end()) rot = sample4(it->second, time_ms);
+				if (auto it = sq->t3.find(bn.scl_id); it != sq->t3.end()) scl = sample3(it->second, time_ms);
+			}
+			float ql = std::sqrt(rot[0]*rot[0] + rot[1]*rot[1] + rot[2]*rot[2] + rot[3]*rot[3]);
+			float x = ql > 1e-8f ? rot[0]/ql : 0, y = ql > 1e-8f ? rot[1]/ql : 0, z = ql > 1e-8f ? rot[2]/ql : 0, w = ql > 1e-8f ? rot[3]/ql : 1;
+			Mat4 L{};
+			L.m[0] = (1 - 2*(y*y + z*z)) * scl[0]; L.m[1] = (2*(x*y - z*w)) * scl[1];     L.m[2] = (2*(x*z + y*w)) * scl[2];     L.m[3] = loc[0];
+			L.m[4] = (2*(x*y + z*w)) * scl[0];     L.m[5] = (1 - 2*(x*x + z*z)) * scl[1]; L.m[6] = (2*(y*z - x*w)) * scl[2];     L.m[7] = loc[1];
+			L.m[8] = (2*(x*z - y*w)) * scl[0];     L.m[9] = (2*(y*z + x*w)) * scl[1];     L.m[10] = (1 - 2*(x*x + y*y)) * scl[2]; L.m[11] = loc[2];
+			L.m[12] = 0; L.m[13] = 0; L.m[14] = 0; L.m[15] = 1;
+			A[b] = (bn.parent >= 0 && bn.parent < (int)b) ? Mat4::mul(A[bn.parent], L) : L;
+			skin[b] = Mat4::mul(A[b], bn.iref);
+		}
+	}
+	// Bake a static pose (e.g. "Stand" / "Stand B" / "Stand C" for Hatchery / Lair / Hive) into verts, optionally
+	// keeping only batches whose diffuse texture filename contains `tex_substr`, and recomputing bounds.
+	bool bake_pose(const std::string& seq_name, const std::string& tex_substr = "") {
+		int s = find_sequence(seq_name, false);
+		if (s < 0) s = find_sequence(seq_name, true);
+		if (s < 0 || bones.empty()) return false;
+		std::vector<Mat4> skin; evaluate_skin(s, (float)seqs[s].start_ms, skin);
+		for (Vertex& v : verts) {
+			float px = 0, py = 0, pz = 0, nx = 0, ny = 0, nz = 0;
+			for (int k = 0; k < 4; ++k) {
+				if (v.weight[k] <= 0 || v.bone[k] >= skin.size()) continue;
+				const Mat4& M = skin[v.bone[k]]; float w = v.weight[k];
+				px += w * (M.m[0]*v.x + M.m[1]*v.y + M.m[2]*v.z + M.m[3]);
+				py += w * (M.m[4]*v.x + M.m[5]*v.y + M.m[6]*v.z + M.m[7]);
+				pz += w * (M.m[8]*v.x + M.m[9]*v.y + M.m[10]*v.z + M.m[11]);
+				nx += w * (M.m[0]*v.nx + M.m[1]*v.ny + M.m[2]*v.nz);
+				ny += w * (M.m[4]*v.nx + M.m[5]*v.ny + M.m[6]*v.nz);
+				nz += w * (M.m[8]*v.nx + M.m[9]*v.ny + M.m[10]*v.nz);
+			}
+			v.x = px; v.y = py; v.z = pz; v.nx = nx; v.ny = ny; v.nz = nz;
+		}
+		std::string sub = AssetIndex::norm(tex_substr);
+		std::vector<uint32_t> nidx; std::vector<Batch> nbatches;
+		bool any = false;
+		for (const Batch& b : batches) {
+			if (!sub.empty()) {
+				if (b.tex < 0 || b.tex >= (int)tex_names.size() || AssetIndex::norm(tex_names[b.tex]).find(sub) == std::string::npos) continue;
+			}
+			Batch nb = b; nb.first = (uint32_t)nidx.size();
+			for (uint32_t i = b.first; i + 2 < b.first + b.count; i += 3) {
+				uint32_t a = idx[i], c = idx[i + 1], e = idx[i + 2];
+				const Vertex &va = verts[a], &vc = verts[c], &ve = verts[e];
+				float ex1 = vc.x - va.x, ey1 = vc.y - va.y, ez1 = vc.z - va.z;
+				float ex2 = ve.x - va.x, ey2 = ve.y - va.y, ez2 = ve.z - va.z;
+				float cx = ey1*ez2 - ez1*ey2, cy = ez1*ex2 - ex1*ez2, cz = ex1*ey2 - ey1*ex2;
+				if (cx*cx + cy*cy + cz*cz < 1e-12f) continue; // drop collapsed triangles
+				nidx.push_back(a); nidx.push_back(c); nidx.push_back(e);
+				for (uint32_t q : {a, c, e}) {
+					const Vertex& v = verts[q]; float p[3] = {v.x, v.y, v.z};
+					for (int ax = 0; ax < 3; ++ax) { if (!any || p[ax] < lo[ax]) lo[ax] = p[ax]; if (!any || p[ax] > hi[ax]) hi[ax] = p[ax]; }
+					any = true;
+				}
+			}
+			nb.count = (uint32_t)nidx.size() - nb.first;
+			if (nb.count) nbatches.push_back(nb);
+		}
+		if (nbatches.empty()) return false;
+		idx = std::move(nidx); batches = std::move(nbatches);
+		bones.clear(); seqs.clear(); // baked static mesh
+		return true;
+	}
 
 	bool load(const std::filesystem::path& file, const AssetIndex& assets, int max_tex = 512) {
 		std::ifstream in(file, std::ios::binary);
@@ -155,11 +298,31 @@ struct M3Model {
 		const size_t vs = V->reps / nverts, uvo = 24 + ((vflags & 0x200) ? 4 : 0);
 		if (vs < 32 || uvo + 4 > vs) return fail("unexpected vertex size");
 		verts.resize(nverts);
+		const Entry* LOOKUP = ref(m + 124, "U16_");
 		for (uint32_t i = 0; i < nverts; ++i) {
 			size_t o = V->off + i * vs; Vertex& v = verts[i];
 			v.x = f32(o); v.y = f32(o + 4); v.z = f32(o + 8);
+			float wsum = (float)(d[o + 12] + d[o + 13] + d[o + 14] + d[o + 15]);
+			if (wsum > 0) for (int k = 0; k < 4; ++k) v.weight[k] = d[o + 12 + k] / wsum;
+			else { v.weight[0] = 1; v.weight[1] = v.weight[2] = v.weight[3] = 0; }
+			for (int k = 0; k < 4; ++k) v.bone[k] = d[o + 16 + k]; // resolved via region bone lookup below
 			v.nx = d[o + 20] / 255.f * 2 - 1; v.ny = d[o + 21] / 255.f * 2 - 1; v.nz = d[o + 22] / 255.f * 2 - 1;
 			v.u = (int16_t)u16(o + uvo) / 2048.f; v.v = (int16_t)u16(o + uvo + 2) / 2048.f;
+		}
+		if (LOOKUP) {
+			std::vector<bool> vbone_done(nverts, false);
+			for (uint32_t ri = 0; ri < R->reps; ++ri) {
+				size_t ro = R->off + ri * rsize;
+				uint32_t fv = u32(ro + 8), nv = u32(ro + 12), first = u16(ro + 26);
+				for (uint32_t k = fv; k < fv + nv && k < nverts; ++k) {
+					if (vbone_done[k]) continue;
+					vbone_done[k] = true;
+					for (int j = 0; j < 4; ++j) {
+						uint32_t li = first + verts[k].bone[j];
+						verts[k].bone[j] = li < LOOKUP->reps ? (uint16_t)u16(LOOKUP->off + li * 2) : 0;
+					}
+				}
+			}
 		}
 		const size_t msize = !MAT ? 0 : MAT->ver >= 20 ? 352 : MAT->ver == 19 ? 340 : MAT->ver >= 16 ? 280 : 268;
 		std::map<std::string, int> tex_of;
@@ -205,7 +368,7 @@ struct M3Model {
 					int id = -1; M3Texture t;
 					if (const std::filesystem::path* p = assets.find(path)) {
 						std::ifstream ti(*p, std::ios::binary); std::vector<uint8_t> td((std::istreambuf_iterator<char>(ti)), std::istreambuf_iterator<char>());
-						if (dds::load(td, max_tex, t)) { id = (int)tex.size(); tex.push_back(std::move(t)); }
+						if (dds::load(td, max_tex, t)) { id = (int)tex.size(); tex.push_back(std::move(t)); tex_names.push_back(path); }
 					}
 					it = tex_of.emplace(path, id).first;
 				}
@@ -228,6 +391,92 @@ struct M3Model {
 			if (b.count) batches.push_back(b);
 		}
 		if (batches.empty()) return fail("no opaque geometry");
+		{ // average RGB of loaded diffuse textures so any batch whose SC2 base-game texture is absent blends in naturally
+			double sr = 0, sg = 0, sb = 0; size_t sn = 0;
+			for (const Batch& b : batches) if (b.tex >= 0 && b.tex < (int)tex.size()) {
+				const M3Texture& mt = tex[b.tex];
+				size_t step = std::max<size_t>(1, mt.px.size() / 256);
+				for (size_t k = 0; k < mt.px.size(); k += step) { uint32_t c = mt.px[k]; sr += (c >> 16) & 255; sg += (c >> 8) & 255; sb += c & 255; ++sn; }
+			}
+			if (sn > 0) { fallback_rgb[0] = (uint8_t)(sr / sn); fallback_rgb[1] = (uint8_t)(sg / sn); fallback_rgb[2] = (uint8_t)(sb / sn); }
+		}
+		// M3.6: parse skeleton (BONE, IREF) and animation sequences (SEQS, STC_, STG_) when present.
+		const Entry* BONE = ref(m + 80, "BONE");
+		const Entry* IREF = nullptr; for (const auto& e : E) if (std::strcmp(e.tag, "IREF") == 0) { IREF = &e; break; }
+		const Entry* SEQS = ref(m + 16, "SEQS");
+		const Entry* STC = ref(m + 28, "STC_");
+		const Entry* STG = ref(m + 40, "STG_");
+		if (BONE && IREF && BONE->reps > 0 && BONE->off + (size_t)BONE->reps * 160 <= d.size() && IREF->off + (size_t)IREF->reps * 64 <= d.size()) {
+			bones.resize(BONE->reps);
+			for (uint32_t b = 0; b < BONE->reps; ++b) {
+				size_t o = BONE->off + (size_t)b * 160; Bone& bn = bones[b];
+				bn.parent = (int16_t)u16(o + 20);
+				bn.loc_id = u32(o + 28); bn.loc[0] = f32(o + 32); bn.loc[1] = f32(o + 36); bn.loc[2] = f32(o + 40);
+				bn.rot_id = u32(o + 64); bn.rot[0] = f32(o + 68); bn.rot[1] = f32(o + 72); bn.rot[2] = f32(o + 76); bn.rot[3] = f32(o + 80);
+				bn.scl_id = u32(o + 108); bn.scl[0] = f32(o + 112); bn.scl[1] = f32(o + 116); bn.scl[2] = f32(o + 120);
+				if (b < IREF->reps) {
+					size_t io = IREF->off + (size_t)b * 64;
+					for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) bn.iref.m[r * 4 + c] = f32(io + (size_t)(c * 4 + r) * 4);
+				}
+			}
+			for (Vertex& v : verts) for (int k = 0; k < 4; ++k) if (v.bone[k] >= bones.size()) v.bone[k] = 0;
+			if (SEQS && STC && STG) {
+				const size_t ssize = SEQS->ver == 1 ? 96 : 92;
+				const uint32_t ns = std::min(SEQS->reps, STG->reps);
+				seqs.resize(ns);
+				for (uint32_t k = 0; k < ns; ++k) {
+					size_t so = SEQS->off + (size_t)k * ssize;
+					Sequence& sq = seqs[k];
+					sq.name = text(so + 8);
+					sq.start_ms = u32(so + 20); sq.end_ms = u32(so + 24);
+					const Entry* cols = ref(STG->off + (size_t)k * 24 + 12, "U32_");
+					if (!cols) continue;
+					for (uint32_t ci = 0; ci < cols->reps; ++ci) {
+						uint32_t c = u32(cols->off + (size_t)ci * 4);
+						if (c >= STC->reps) continue;
+						size_t co = STC->off + (size_t)c * 204;
+						const Entry* ids = ref(co + 20, "U32_");
+						const Entry* refs = ref(co + 32, "U32_");
+						if (!ids || !refs) continue;
+						uint32_t ntr = std::min(ids->reps, refs->reps);
+						const Entry* sd3v = ref(co + 72, "SD3V");
+						const Entry* sd4q = ref(co + 84, "SD4Q");
+						for (uint32_t ti = 0; ti < ntr; ++ti) {
+							uint32_t aid = u32(ids->off + (size_t)ti * 4);
+							uint32_t rf = u32(refs->off + (size_t)ti * 4);
+							uint32_t kind = rf >> 16, tidx = rf & 0xFFFFu;
+							if (kind == 2 && sd3v && tidx < sd3v->reps && !sq.t3.count(aid)) {
+								size_t to = sd3v->off + (size_t)tidx * 32;
+								const Entry* fr = ref(to, "I32_");
+								const Entry* kv = ref(to + 20, "VEC3");
+								if (kv && kv->reps > 0) {
+									Track3 tr;
+									if (fr) { tr.times.resize(fr->reps); for (uint32_t q = 0; q < fr->reps; ++q) tr.times[q] = (int32_t)u32(fr->off + (size_t)q * 4); }
+									tr.vals.resize(kv->reps);
+									for (uint32_t q = 0; q < kv->reps; ++q) tr.vals[q] = {f32(kv->off + (size_t)q * 12), f32(kv->off + (size_t)q * 12 + 4), f32(kv->off + (size_t)q * 12 + 8)};
+									sq.t3.emplace(aid, std::move(tr));
+								}
+							} else if (kind == 3 && sd4q && tidx < sd4q->reps && !sq.t4.count(aid)) {
+								size_t to = sd4q->off + (size_t)tidx * 32;
+								const Entry* fr = ref(to, "I32_");
+								const Entry* kv = ref(to + 20, "VEC4");
+								if (kv && kv->reps > 0) {
+									Track4 tr;
+									if (fr) { tr.times.resize(fr->reps); for (uint32_t q = 0; q < fr->reps; ++q) tr.times[q] = (int32_t)u32(fr->off + (size_t)q * 4); }
+									tr.vals.resize(kv->reps);
+									for (uint32_t q = 0; q < kv->reps; ++q) tr.vals[q] = {f32(kv->off + (size_t)q * 16), f32(kv->off + (size_t)q * 16 + 4), f32(kv->off + (size_t)q * 16 + 8), f32(kv->off + (size_t)q * 16 + 12)};
+									sq.t4.emplace(aid, std::move(tr));
+								}
+							}
+						}
+					}
+				}
+				seq_stand = find_sequence("Stand", true);
+				seq_walk = find_sequence("Walk", true);
+				seq_attack = find_sequence("Attack", true);
+				seq_death = find_sequence("Death", true);
+			}
+		}
 		return ok = true;
 	}
 	size_t triangles() const { return idx.size() / 3; }
