@@ -26,6 +26,7 @@
 // features survive; collision stays per cell (OpenBW's walkability).
 #pragma once
 #include "bwgame.h"
+#include "fp_assets.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -136,16 +137,18 @@ struct Terrain {
 		return c.kind == floor ? floor_at(cx, cy, fx - cx, fy - cy, c.h) : c.h;
 	}
 
-	// Water and void by cv5 terrain type, per tileset (OpenBW tileset_index). Only the tilesets the stock maps cover are
-	// surveyed; Installation, Desert, Ice and Twilight are filled in by the M6 tileset sweep.
-	static bool is_water(size_t tileset, int type) { return (tileset == 0 || tileset == 4) && type == 5; }
+	// Fallback water/void classification by cv5 terrain type when SD palette data is absent.
+	// With SD tiles loaded (M6), liquid cells (water, lava, tar, icy water) are detected directly from the animated
+	// SD palette indices (1..13 and 248..254) on every tileset.
+	static bool is_water(size_t tileset, int type) { return (tileset == 0 || tileset == 4 || tileset == 7) && type == 5; }
 	static bool is_space(size_t tileset, int type) { return tileset == 1 && type == 2; }
 
-	void build(const state& st, state_functions& fn) {
+	void build(const state& st, state_functions& fn, const SdTiles* sd = nullptr) {
 		const game_state& gs = *st.game;
 		const a_vector<uint8_t>& cv5 = st.global->tileset_cv5.at(gs.tileset_index);
 		w = (int)gs.map_walk_width; h = (int)gs.map_walk_height; drape = drapes_cliffs(gs.tileset_index);
 		cells.assign((size_t)w * h, Cell{});
+		std::vector<uint8_t> liq((size_t)w * h, 0); // 1 when SD palette marks this unwalkable minitile as liquid (water/lava/tar)
 		const int tw = (int)gs.map_tile_width;
 		auto idx = [&](int x, int y) { return (size_t)y * w + x; };
 		for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
@@ -158,10 +161,11 @@ struct Terrain {
 			if (gs.vf4.at(mt).flags[(y % 4) * 4 + x % 4] & vf4_entry::flag_very_high) c.flags |= very_high;
 			xy p{x * 8 + 4, y * 8 + 4};
 			c.level = (uint8_t)fn.get_ground_height_at(p);
+			bool pal_liq = sd && sd->ok && sd->liquid_pixels(mt, x % 4, y % 4) >= 4;
 			if (fn.is_walkable(p)) c.kind = floor;
 			else if (is_space(gs.tileset_index, c.type)) c.kind = space;
 			else if (is_water(gs.tileset_index, c.type)) c.kind = water;
-			else c.kind = obstacle; // cliff or obstacle: decided below
+			else { c.kind = obstacle; if (pal_liq) liq[idx(x, y)] = 1; } // cliff, liquid or obstacle: decided below
 		}
 
 		// Unwalkable blocks: multi-source BFS per level from the walkable cells, through unwalkable non-liquid cells.
@@ -221,7 +225,11 @@ struct Terrain {
 					c.h = (float)((lo + (top - lo) * (0.75 * drop + 0.25 * t)) * level_h);
 				} else { c.kind = apron; c.level = (uint8_t)lo; c.h = (float)(lo * level_h); }
 			}
-			else {
+			else if (liq[idx(x, y)]) {
+				// Non-cliff liquid cell (flat water, lava pool, tar pit, icy water): lies flat just below its shore.
+				// Lava waterfalls inside a cliff band (n_levels >= 2 above) stay draped cliffs so they pour down the slope.
+				c.kind = water; c.level = shore[idx(x, y)]; c.h = (float)(c.level * level_h - 6);
+			} else {
 				int l = top >= 0 ? top : nearest >= 0 ? nearest : 0;
 				c.level = (uint8_t)l; c.h = (float)(l * level_h + ((c.flags & very_high) ? kObstacleHigh : kObstacle));
 			}
@@ -283,6 +291,15 @@ struct Terrain {
 			for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) { // never below the floor beside them
 				Cell& c = cells[idx(x, y)]; if (c.kind != obstacle) continue;
 				for (int k = 0; k < 4; ++k) { int nx = x + dx[k], ny = y + dy[k]; if (nx >= 0 && ny >= 0 && nx < w && ny < h && cells[idx(nx, ny)].kind == floor) c.h = std::max(c.h, cells[idx(nx, ny)].h); }
+			}
+		}
+		// Keep every water cell strictly below every adjacent non-liquid cell (ramps and cliff aprons can dip below shore level).
+		for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+			Cell& c = cells[idx(x, y)]; if (c.kind != water) continue;
+			for (int k = 0; k < 4; ++k) {
+				int nx = x + dx[k], ny = y + dy[k]; if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+				const Cell& n = cells[idx(nx, ny)];
+				if (n.kind != water && n.kind != space && n.kind != edge) c.h = std::min(c.h, n.h - 6.0f);
 			}
 		}
 		// M5: detect placed standing doodads from cv5 groups >= 1024 (row-contiguous blocks of dw x dh tiles).

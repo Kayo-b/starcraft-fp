@@ -207,6 +207,23 @@ struct SdTiles {
 		if (ii & 1) x = 7 - x; // bit 0: the image is drawn mirrored horizontally (the rest is the vr4 image index)
 		palette(vr4[(ii / 2) * 64 + y * 8 + x], out);
 	}
+	// Number of pixels (0..64) in minitile (mx,my) of megatile `mt` using StarCraft's animated water/lava palette
+	// indices (1..13 or 248..254), ignoring unused placeholder blue (35,35,255) on platform/install/ashworld.
+	int liquid_pixels(size_t mt, int mx, int my) const {
+		if (!ok || mt >= vx4.size() / 64) return 0;
+		uint32_t ii = image_of(mt, mx, my);
+		if (ii / 2 >= vr4.size() / 64) return 0;
+		const uint8_t* p = &vr4[(ii / 2) * 64];
+		int n = 0;
+		for (int k = 0; k < 64; ++k) {
+			uint8_t idx = p[k];
+			if ((idx >= 1 && idx <= 13) || (idx >= 248 && idx <= 254)) {
+				const uint8_t* rgb = &wpe[idx * 4];
+				if (!(rgb[0] == 35 && rgb[1] == 35 && rgb[2] == 255)) ++n;
+			}
+		}
+		return n;
+	}
 };
 
 // File-name stem of a tileset's data (TileSet/<stem>.*), by OpenBW's tileset_index.
