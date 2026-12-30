@@ -96,6 +96,7 @@ public:
 	Renderer(state& st, state_functions& fn, Assets& assets, int w, int h, RenderParams p = {})
 		: st_(st), gs_(*st.game), fn_(fn), assets_(assets), W_(w), H_(h), p_(p), tiles_(assets.tiles(gs_.tileset_index)) {
 		assets_.set_tileset(gs_.tileset_index);
+		sky_ = sky_for(gs_.tileset_index);
 		terrain_.level_h = p_.level_h;
 		rebuild_terrain();
 		{ // the map's average colour, for the ground plane beyond the mirrored strip
@@ -116,7 +117,7 @@ public:
 	// The heightfield (fp_terrain.h), and from it the renderer's grid: 0 = wall (anything not walkable floor), 1..3 = floor
 	// level + 1. Computed once per map load; creep-induced walkability changes during play are not tracked.
 	void rebuild_terrain() {
-		terrain_.build(st_, fn_);
+		terrain_.build(st_, fn_, assets_.sd());
 		mw_ = terrain_.w; mh_ = terrain_.h;
 		grid_.assign((size_t)mw_ * mh_, 0);
 		for (int y = 0; y < mh_; ++y) for (int x = 0; x < mw_; ++x)
@@ -633,7 +634,7 @@ private:
 				uint32_t c = dq.px[(size_t)ty * dq.w + tx];
 				int a = (int)(c >> 24); if (a < 128) continue;
 				double r = ((c >> 16) & 255) * shade, g = ((c >> 8) & 255) * shade, b = (c & 255) * shade;
-				if (fog_f > 0) { double k = 1.0 - fog_f; r = r * k + kFog[0] * fog_f; g = g * k + kFog[1] * fog_f; b = b * k + kFog[2] * fog_f; }
+				if (fog_f > 0) { double k = 1.0 - fog_f; r = r * k + sky_.fog[0] * fog_f; g = g * k + sky_.fog[1] * fog_f; b = b * k + sky_.fog[2] * fog_f; }
 				uint32_t& out = fb[(size_t)y * W_ + x];
 				if (a < 240) out = alpha_blend(r, g, b, a, out);
 				else { out = pack(r, g, b); szbuf[si] = (float)depth; }
@@ -819,7 +820,7 @@ private:
 						r += ((e >> 16) & 255) * k; g += ((e >> 8) & 255) * k; b += (e & 255) * k;
 					}
 					if (d <= fog_from) fb[i] = pack(r * shade, g * shade, b * shade);
-					else { double f = std::min(1.0, (d - fog_from) * inv_fog), k = shade * (1 - f); fb[i] = pack(r * k + kFog[0] * f, g * k + kFog[1] * f, b * k + kFog[2] * f); }
+					else { double f = std::min(1.0, (d - fog_from) * inv_fog), k = shade * (1 - f); fb[i] = pack(r * k + sky_.fog[0] * f, g * k + sky_.fog[1] * f, b * k + sky_.fog[2] * f); }
 					zbuf_[i] = d; idbuf_[i] = t.id;
 				}
 			}
@@ -860,7 +861,7 @@ private:
 			if (d <= fog_from) fb[i] = pack(r * shade, g * shade, b * shade);
 			else {
 				double f = std::min(1.0, (d - fog_from) * inv_fog), k = shade * (1 - f);
-				fb[i] = pack(r * k + kFog[0] * f, g * k + kFog[1] * f, b * k + kFog[2] * f);
+				fb[i] = pack(r * k + sky_.fog[0] * f, g * k + sky_.fog[1] * f, b * k + sky_.fog[2] * f);
 			}
 			zbuf_[i] = (float)d;
 		};
@@ -955,15 +956,51 @@ private:
 			}
 			if (r0 < r1) top = r0;
 		}
-		// rows nothing covered: sky above the horizon, fog below it (beyond the view distance)
+		// rows nothing covered: per-tileset sky above the horizon (with world-locked stars on Space Platform / Twilight), fog below
+		const double az = std::atan2(rdy, rdx);
+		const int az_bin = (int)std::floor((az + 3.14159265358979323846) * 260.0);
 		for (int sy = 0; sy < top; ++sy) {
-			double t = std::max(0.0, std::min(1.0, sy / std::max(1.0, hz)));
 			size_t i = (size_t)sy * W_ + sx;
-			fb[i] = sy < hz ? pack(40 + (kFog[0] - 40) * t, 50 + (kFog[1] - 50) * t, 90 + (kFog[2] - 90) * t) : pack(kFog[0], kFog[1], kFog[2]);
+			if (sy < hz) {
+				double t = std::max(0.0, std::min(1.0, 1.0 - (hz - sy) / std::max(1.0, (double)H_ * 0.55)));
+				double sr = sky_.zenith[0] + (sky_.fog[0] - sky_.zenith[0]) * t;
+				double sg = sky_.zenith[1] + (sky_.fog[1] - sky_.zenith[1]) * t;
+				double sb = sky_.zenith[2] + (sky_.fog[2] - sky_.zenith[2]) * t;
+				if (sky_.stars > 0) {
+					double elev = std::atan2(hz - sy, proj);
+					int el_bin = (int)std::floor(elev * 260.0);
+					uint32_t h = (uint32_t)az_bin * 374761393u ^ (uint32_t)el_bin * 668265263u;
+					h = (h ^ (h >> 13)) * 1274126177u; h ^= h >> 16;
+					uint32_t mod = sky_.stars == 2 ? 420u : 900u;
+					if (h % mod == 0) {
+						double br = (140.0 + (h / mod % 115)) * (1.0 - 0.65 * t);
+						double warm = ((h >> 8) & 3) == 0 ? 1.15 : 0.92;
+						sr += br * warm; sg += br; sb += br * (2.0 - warm);
+					}
+				}
+				fb[i] = pack(sr, sg, sb);
+			} else {
+				fb[i] = pack(sky_.fog[0], sky_.fog[1], sky_.fog[2]);
+			}
 			zbuf_[i] = kFar;
 		}
 	}
-	static constexpr double kFog[3] = {100, 120, 170}; // the sky's colour at the horizon
+	// M6: per-tileset sky gradient and horizon fog colour (index = OpenBW tileset_index).
+	struct Sky { double zenith[3], fog[3]; int stars; }; // stars: 0 none, 1 sparse (Twilight), 2 full starfield (Platform)
+	static Sky sky_for(size_t tileset) {
+		static const Sky table[8] = {
+			{{45, 70, 120},  {145, 160, 185}, 0}, // 0 badlands: dusty blue canyon sky
+			{{4, 6, 16},     {16, 22, 42},    2}, // 1 platform: deep space with starfield
+			{{14, 16, 22},   {38, 42, 52},    0}, // 2 install: dark metallic interior haze
+			{{32, 16, 14},   {118, 58, 36},   0}, // 3 AshWorld: smoky volcanic amber-crimson
+			{{38, 72, 92},   {128, 162, 158}, 0}, // 4 Jungle: misty humid tropical sky
+			{{52, 84, 132},  {196, 174, 138}, 0}, // 5 Desert: arid warm horizon
+			{{72, 98, 136},  {182, 200, 218}, 0}, // 6 Ice: crisp pale arctic sky
+			{{14, 12, 38},   {66, 52, 98},    1}, // 7 Twilight: deep Protoss violet dusk
+		};
+		return table[tileset % 8];
+	}
+	Sky sky_ = sky_for(0);
 	static constexpr double kOutside = 0.55;           // brightness of the mirrored world beyond the map edge
 	static constexpr int kMirrorCells = 96;            // how far rays draw the mirror past the edge (cells) before the plain plane
 

@@ -18,10 +18,12 @@ int main(int argc, char** argv) {
 	std::cout << std::unitbuf;
 	if (argc < 3) { std::cerr << "usage: fp_terraintest DATA_DIR MAP.scm [MAP.scm...]\n"; return 2; }
 	try {
+		Assets assets(argv[1]);
 		for (int mi = 2; mi < argc; ++mi) {
 			replay_player player; player.init(dir_loader(argv[1])); player.load_map_file(argv[mi]);
 			state& st = player.st(); state_functions& fn = player.funcs();
-			Terrain t; t.build(st, fn);
+			assets.set_tileset(st.game->tileset_index);
+			Terrain t; t.build(st, fn, assets.sd());
 			std::cout << argv[mi] << ": " << t.w << "x" << t.h << " minitiles, cliffs " << (t.drape ? "draped" : "blocks") << "\n";
 			const double L = t.level_h;
 			int walk_bad = 0, level_bad = 0, ramp_bad = 0, ramps = 0, sink = 0, step = 0, cliff_low = 0, liquid_high = 0, drape_wall = 0, drape_range = 0, apron_bad = 0, aprons = 0; std::map<int, int> kinds;
@@ -67,7 +69,7 @@ int main(int argc, char** argv) {
 				check(drape_wall == 0, "draped cliffs meet the floor at their top without a wall, the drop is below the edge (" + std::to_string(drape_wall) + " steps)");
 			}
 			check(step == 0, "walkable neighbours never jump more than 0.6 level (ramps are slopes; " + std::to_string(step) + " jumps)");
-			Terrain t2; t2.build(st, fn);
+			Terrain t2; t2.build(st, fn, assets.sd());
 			bool same = t2.w == t.w && t2.h == t.h && std::memcmp(t2.cells.data(), t.cells.data(), t.cells.size() * sizeof(Terrain::Cell)) == 0 && t2.doodads.size() == t.doodads.size();
 			check(same, "building the model twice gives the same cells and doodads");
 			int dood_bad = 0;

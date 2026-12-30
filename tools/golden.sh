@@ -25,8 +25,8 @@ make -s build/fp_view >&2
 out="out/golden/$label"; frames="$out/frames"; mkdir -p "$frames"
 headings=(0 90 180 270)
 
-# One stock map per tileset the stock maps cover (there is no stock Installation, Desert, Ice or Twilight map).
-maps=("(2)Bottleneck.scm" "(2)Challenger.scm" "(2)Volcanis.scm" "(2)The Small Divide.scm")
+# One map per tileset (all 8 tilesets: Badlands, Space Platform, Installation, Ash World, Jungle, Desert, Ice, Twilight).
+maps=("(2)Challenger.scm" "(2)Bottleneck.scm" "scenario/(2)Wakka Wakka.scm" "(2)Volcanis.scm" "(2)The Small Divide.scm" "BroodWar/(2)Binary Burghs.scx" "BroodWar/(2)Ice Floes.scx" "BroodWar/(2)Breaking Point.scx")
 
 row() { # row OUT.png fp_view-args... : the four headings side by side
 	local dst="$1"; shift; local tiles=()
@@ -39,7 +39,9 @@ row() { # row OUT.png fp_view-args... : the four headings side by side
 }
 
 for m in "${maps[@]}"; do
-	name="$(echo "${m%.*}" | sed 's/^([0-9]*)//' | tr -c 'A-Za-z0-9\n' '_')"; rows=()
+	[ -f "$MAPS_DIR/$m" ] || continue
+	base="$(basename "$m")"
+	name="$(echo "${base%.*}" | sed 's/^([0-9]*)//' | tr -c 'A-Za-z0-9\n' '_')"; rows=()
 	for s in $SPOTS; do
 		if row "$frames/${name}_s$s.png" --map "$MAPS_DIR/$m" --spot "$s"; then rows+=("$frames/${name}_s$s.png"); fi
 	done
