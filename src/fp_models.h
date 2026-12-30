@@ -32,6 +32,8 @@ inline const char* model_file(bwgame::UnitTypes t) {
 		{UnitTypes::Terran_Bunker, "Assets/Buildings/Terran/BunkerSCBW/BunkerSCBW.m3"},
 		{UnitTypes::Zerg_Infested_Command_Center, "Assets/Buildings/Zerg/InfestedCommandCenterSCBW/InfestedCommandCenterSCBW.m3"},
 		{UnitTypes::Zerg_Hatchery, "Assets/Buildings/Zerg/HatcherySCBW/HatcherySCBW.m3"},
+		{UnitTypes::Zerg_Lair, "Assets/Buildings/Zerg/HatcherySCBW/HatcherySCBW.m3"},
+		{UnitTypes::Zerg_Hive, "Assets/Buildings/Zerg/HatcherySCBW/HatcherySCBW.m3"},
 		{UnitTypes::Zerg_Defiler_Mound, "Assets/Buildings/Zerg/DefilerMoundSCBW/DefilerMoundSCBW.m3"},
 		{UnitTypes::Zerg_Queens_Nest, "Assets/Buildings/Zerg/QueensNestSCBW/QueensNestSCBW.m3"},
 		{UnitTypes::Zerg_Evolution_Chamber, "Assets/Buildings/Zerg/EvolutionChamberSCBW/EvolutionChamberSCBW.m3"},
@@ -63,41 +65,108 @@ inline const char* model_file(bwgame::UnitTypes t) {
 	auto it = files.find(t); return it == files.end() ? nullptr : it->second;
 }
 
-// Units with a textured model in the mod (the SCV's textures are SC2 base-game files, the Drone has no live model).
-// Heroes use their unit's model. Drawn only with --model-units, in the rest pose until animation exists (M3.6).
+// Units with a textured model in the mod. Heroes use their unit's model. Animated (M3.6: Stand/Walk/Attack driven by OpenBW).
 inline const char* unit_model_file(bwgame::UnitTypes t) {
 	using bwgame::UnitTypes;
 	static const std::map<UnitTypes, const char*> files = {
 		{UnitTypes::Protoss_Zealot, "Assets/Units/Protoss/ZealotSCBW/ZealotSCBW.m3"},
+		{UnitTypes::Hero_Fenix_Zealot, "Assets/Units/Protoss/ZealotSCBW/ZealotSCBW.m3"},
 		{UnitTypes::Protoss_Dragoon, "Assets/Units/Protoss/DragoonSCBW/DragoonSCBW.m3"},
 		{UnitTypes::Hero_Fenix_Dragoon, "Assets/Units/Protoss/DragoonSCBW/DragoonSCBW.m3"},
+		{UnitTypes::Protoss_High_Templar, "Assets/Units/Protoss/HighTemplarSCBW/HighTemplarSCBW.m3"},
+		{UnitTypes::Hero_Tassadar, "Assets/Units/Protoss/HighTemplarSCBW/HighTemplarSCBW.m3"},
+		{UnitTypes::Hero_Aldaris, "Assets/Units/Protoss/HighTemplarSCBW/HighTemplarSCBW.m3"},
+		{UnitTypes::Protoss_Archon, "Assets/Units/Protoss/ArchonSCBW/ArchonSCBW.m3"},
+		{UnitTypes::Protoss_Dark_Archon, "Assets/Units/Protoss/DarkArchonSCBW/DarkArchonSCBW.m3"},
+		{UnitTypes::Protoss_Reaver, "Assets/Units/Protoss/ReaverSCBW/ReaverSCBW.m3"},
+		{UnitTypes::Hero_Warbringer, "Assets/Units/Protoss/ReaverSCBW/ReaverSCBW.m3"},
+		{UnitTypes::Protoss_Shuttle, "Assets/Units/Protoss/ShuttleSCBW/ShuttleSCBW.m3"},
+		{UnitTypes::Protoss_Scout, "Assets/Units/Protoss/ScoutSCBW/ScoutSCBW.m3"},
+		{UnitTypes::Protoss_Corsair, "Assets/Units/Protoss/CorsairSCBW/CorsairSCBW.m3"},
+		{UnitTypes::Protoss_Carrier, "Assets/Units/Protoss/CarrierSCBW/CarrierSCBW.m3"},
+		{UnitTypes::Protoss_Arbiter, "Assets/Units/Protoss/ArbiterSCBW/ArbiterSCBW.m3"},
 		{UnitTypes::Terran_Marine, "Assets/Units/Terran/MarineSCBW/MarineSCBW.m3"},
 		{UnitTypes::Hero_Jim_Raynor_Marine, "Assets/Units/Terran/MarineSCBW/MarineSCBW.m3"},
 		{UnitTypes::Terran_Firebat, "Assets/Units/Terran/FirebatSCBW/FirebatSCBW.m3"},
+		{UnitTypes::Hero_Gui_Montag, "Assets/Units/Terran/FirebatSCBW/FirebatSCBW.m3"},
+		{UnitTypes::Terran_Ghost, "Assets/Units/Terran/GhostSCBW/GhostSCBW.m3"},
+		{UnitTypes::Hero_Sarah_Kerrigan, "Assets/Units/Terran/GhostSCBW/GhostSCBW.m3"},
+		{UnitTypes::Hero_Samir_Duran, "Assets/Units/Terran/GhostSCBW/GhostSCBW.m3"},
+		{UnitTypes::Hero_Alexei_Stukov, "Assets/Units/Terran/GhostSCBW/GhostSCBW.m3"},
+		{UnitTypes::Terran_Vulture, "Assets/Units/Terran/VultureSCBW/VultureSCBW.m3"},
+		{UnitTypes::Hero_Jim_Raynor_Vulture, "Assets/Units/Terran/VultureSCBW/VultureSCBW.m3"},
+		{UnitTypes::Terran_Vulture_Spider_Mine, "Assets/Units/Terran/SpiderMineSCBW/SpiderMineSCBW.m3"},
+		{UnitTypes::Terran_Goliath, "Assets/Units/Terran/GoliathSCBW/GoliathSCBW.m3"},
+		{UnitTypes::Hero_Alan_Schezar, "Assets/Units/Terran/GoliathSCBW/GoliathSCBW.m3"},
+		{UnitTypes::Terran_Siege_Tank_Tank_Mode, "Assets/Units/Terran/SiegeTankSCBW/SiegeTankSCBW.m3"},
+		{UnitTypes::Hero_Edmund_Duke_Tank_Mode, "Assets/Units/Terran/SiegeTankSCBW/SiegeTankSCBW.m3"},
+		{UnitTypes::Terran_Siege_Tank_Siege_Mode, "Assets/Units/Terran/SiegeTankSCBW/SiegeTankSCBW@Sieged.m3"},
+		{UnitTypes::Hero_Edmund_Duke_Siege_Mode, "Assets/Units/Terran/SiegeTankSCBW/SiegeTankSCBW@Sieged.m3"},
+		{UnitTypes::Terran_Wraith, "Assets/Units/Terran/WraithSCBW/WraithSCBW.m3"},
+		{UnitTypes::Terran_Dropship, "Assets/Units/Terran/DropshipSCBW/DropshipSCBW.m3"},
+		{UnitTypes::Terran_Science_Vessel, "Assets/Units/Terran/ScienceVesselSCBW/ScienceVesselSCBW.m3"},
+		{UnitTypes::Terran_Valkyrie, "Assets/Units/Terran/ValkyrieSCBW/ValkyrieSCBW.m3"},
+		{UnitTypes::Zerg_Larva, "Assets/Units/Zerg/LarvaSCBW/LarvaSCBW.m3"},
 		{UnitTypes::Zerg_Zergling, "Assets/Units/Zerg/ZerglingSCBW/ZerglingSCBW.m3"},
+		{UnitTypes::Hero_Devouring_One, "Assets/Units/Zerg/ZerglingSCBW/ZerglingSCBW.m3"},
 		{UnitTypes::Zerg_Hydralisk, "Assets/Units/Zerg/HydraliskSCBW_Webby/HydraliskSCBW_Webby.m3"},
 		{UnitTypes::Hero_Hunter_Killer, "Assets/Units/Zerg/HydraliskSCBW_Webby/HydraliskSCBW_Webby.m3"},
+		{UnitTypes::Zerg_Lurker, "Assets/Units/Zerg/LurkerSCBW/LurkerSCBW.m3"},
 		{UnitTypes::Zerg_Ultralisk, "Assets/Units/Zerg/UltraliskSCBW/UltraliskSCBW.m3"},
+		{UnitTypes::Hero_Torrasque, "Assets/Units/Zerg/UltraliskSCBW/UltraliskSCBW.m3"},
+		{UnitTypes::Zerg_Mutalisk, "Assets/Units/Zerg/MutaliskSCBW/MutaliskSCBW.m3"},
+		{UnitTypes::Zerg_Overlord, "Assets/Units/Zerg/OverlordSCBW/OverlordSCBW.m3"},
+		{UnitTypes::Zerg_Queen, "Assets/Units/Zerg/QueenSCBW/QueenSCBW.m3"},
+		{UnitTypes::Zerg_Defiler, "Assets/Units/Zerg/DefilerSCBW/DefilerSCBW.m3"},
 	};
 	auto it = files.find(t); return it == files.end() ? nullptr : it->second;
 }
-constexpr double kUnitModelScale = 22; // px per model unit: a Zealot model stands about as tall as its HD sprite
+constexpr double kUnitModelScale = 22; // default px per model unit
+// Per-unit scale (px per model unit) so each 3D unit matches its HD sprite height in first person.
+inline double unit_model_scale(bwgame::UnitTypes t) {
+	using bwgame::UnitTypes;
+	switch (t) {
+		case UnitTypes::Terran_Marine: case UnitTypes::Hero_Jim_Raynor_Marine: return 26;
+		case UnitTypes::Terran_Firebat: case UnitTypes::Hero_Gui_Montag: return 24;
+		case UnitTypes::Terran_Ghost: case UnitTypes::Hero_Sarah_Kerrigan: case UnitTypes::Hero_Samir_Duran: case UnitTypes::Hero_Alexei_Stukov: return 22;
+		case UnitTypes::Terran_Goliath: case UnitTypes::Hero_Alan_Schezar: return 14;
+		case UnitTypes::Terran_Siege_Tank_Tank_Mode: case UnitTypes::Hero_Edmund_Duke_Tank_Mode:
+		case UnitTypes::Terran_Siege_Tank_Siege_Mode: case UnitTypes::Hero_Edmund_Duke_Siege_Mode: return 24;
+		case UnitTypes::Zerg_Zergling: case UnitTypes::Hero_Devouring_One: return 18;
+		case UnitTypes::Zerg_Hydralisk: case UnitTypes::Hero_Hunter_Killer: return 17;
+		case UnitTypes::Zerg_Ultralisk: case UnitTypes::Hero_Torrasque: return 20;
+		case UnitTypes::Protoss_Zealot: case UnitTypes::Hero_Fenix_Zealot: return 22;
+		case UnitTypes::Protoss_Dragoon: case UnitTypes::Hero_Fenix_Dragoon: return 26;
+		case UnitTypes::Protoss_Archon: case UnitTypes::Protoss_Dark_Archon: return 16;
+		case UnitTypes::Protoss_Carrier: return 28;
+		default: return kUnitModelScale;
+	}
+}
 
 class ModelLibrary {
 public:
 	explicit ModelLibrary(const std::string& root) : assets_(root) {}
 	bool ok() const { return !assets_.empty(); }
 	// Loads once; nullptr when the file is missing or unreadable (reported once on stderr).
-	const M3Model* load(const std::string& rel) {
-		auto it = cache_.find(rel);
+	// Optional pose_seq / tex_substr bakes a specific static building pose (e.g. Hatchery/Lair/Hive).
+	const M3Model* load(const std::string& rel, const std::string& pose_seq = "", const std::string& tex_substr = "") {
+		std::string key = pose_seq.empty() ? rel : (rel + "@" + pose_seq + ":" + tex_substr);
+		auto it = cache_.find(key);
 		if (it == cache_.end()) {
 			auto m = std::make_unique<M3Model>(); const std::filesystem::path* p = assets_.find(rel);
 			if (!p || !m->load(*p, assets_)) { std::fprintf(stderr, "models: %s: %s; drawn as a sprite\n", rel.c_str(), p ? m->error.c_str() : "not found"); m.reset(); }
-			it = cache_.emplace(rel, std::move(m)).first;
+			else if (!pose_seq.empty()) { m->bake_pose(pose_seq, tex_substr); }
+			it = cache_.emplace(key, std::move(m)).first;
 		}
 		return it->second.get();
 	}
-	const M3Model* for_unit(bwgame::UnitTypes t) { const char* f = model_file(t); return f ? load(f) : nullptr; }
+	const M3Model* for_unit(bwgame::UnitTypes t) {
+		const char* f = model_file(t); if (!f) return nullptr;
+		if (t == bwgame::UnitTypes::Zerg_Hatchery) return load(f, "Stand", "hatchery");
+		if (t == bwgame::UnitTypes::Zerg_Lair) return load(f, "Stand B", "lair");
+		if (t == bwgame::UnitTypes::Zerg_Hive) return load(f, "Stand C", "hive");
+		return load(f);
+	}
 	const M3Model* for_mobile(bwgame::UnitTypes t) { const char* f = unit_model_file(t); return f ? load(f) : nullptr; }
 private:
 	AssetIndex assets_; std::map<std::string, std::unique_ptr<M3Model>> cache_;
