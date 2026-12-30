@@ -373,22 +373,33 @@ The working plan, with milestones and their status, is [`docs/PLAN.md`](docs/PLA
     python3 tools/ppm2png.py out/fp.ppm out/fp.png
 
 ## Rendering model (prototype choices, not StarCraft facts)
-- 3D models (`--models DIR`, `src/fp_m3.h`, `src/fp_models.h`): finished buildings and mineral fields are drawn as StarCraft II `.m3`
-  models from a local copy of the SC Evo Complete mod (its `SCEvo_Assets.SC2Mod/Base.SC2Assets` directory; `run.sh` adds it from
-  `MODELS_DIR` when it exists, `NO_MODELS=1` turns it off). The models are kitbashes of Blizzard's SC2 art: local use only, never
-  committed. A software rasteriser draws them into the same per-pixel depth buffer (rest pose, diffuse + emissive textures, team colour
-  from the diffuse alpha); units and buildings without a model stay sprites. M cycles what is 3D while playing: sprites only,
-  buildings and minerals (the default), buildings and units (experimental: Zealot, Dragoon, Marine, Firebat, Zergling, Hydralisk,
-  Ultralisk and the FPS heroes in their rest pose, not animated yet; `--model-units` starts there).
+- 3D models (`--models DIR`, `src/fp_m3.h`, `src/fp_models.h`): finished buildings (including posed Hatchery, Lair and Hive)
+  and mineral fields are drawn as StarCraft II `.m3` models from a local copy of the SC Evo Complete mod (its
+  `SCEvo_Assets.SC2Mod/Base.SC2Assets` directory; `run.sh` adds it from `MODELS_DIR` when it exists, `NO_MODELS=1` turns it
+  off). The models are kitbashes of Blizzard's SC2 art: local use only, never committed. A software rasteriser draws them
+  into the same per-pixel depth buffer (diffuse + emissive textures, team colour from the diffuse alpha, skeletal animation
+  for units); units and buildings without a model stay sprites. M cycles what is 3D while playing: sprites only, buildings
+  and minerals (the default), and buildings + animated 3D units (32 textured unit types + heroes, Stand/Walk/Attack skinning
+  driven by OpenBW state; `--model-units` starts there).
   `fp_view --models DIR --model FILE --model-at X,Y,YAW` places any model in a view.
 - Eye-level sprites (`--eyelevel DIR`, `Assets::set_eyelevel_dir`): `DIR/main_NNN.anim` is an eye-level version of an HD
-  sprite with the same frames (made from the sprite's own frames by `tools/sprite3d/eyelevel_anim.py` on the fp-sprite-3d
-  branch: a voxel model per pose drawn at 5 degrees with the frames' own pixels, or each frame redrawn by its own depth,
-  some then repainted by a fine-tuned image model). It replaces the original frames unless
+  sprite with the same frames (made from the sprite's own frames by `tools/sprite3d/eyelevel_anim.py`, or posed and
+  recoloured from SC Evo Complete models by `tools/sprite3d/model_anim.py`). It replaces the original frames unless
   the view looks down on the unit by more than 18 degrees (from a cliff), where the original art, drawn from 31 degrees
   above, is the truer picture. `run.sh` adds `EYELEVEL_DIR` (default `../starcraft-data/eyelevel`) when it exists,
-  `NO_EYELEVEL=1` turns it off, L toggles it while playing. Derived from Blizzard data: never committed. So far: Marine, SCV, Firebat, Medic,
-  Siege Tank (hull and turret), Vulture, Zergling, Overlord, Drone, Hydralisk, Lurker, Probe, Zealot, Dragoon.
+  `NO_EYELEVEL=1` turns it off, L toggles it while playing. Derived from Blizzard data: never committed. 30 units covered
+  (all 30 passing `relief_check.py` with 0 bad frames): Marine, Ghost, SCV, Firebat, Medic, Vulture, Siege Tank (hull and
+  turret), Wraith, Dropship, Valkyrie, Drone, Zergling, Hydralisk, Lurker, Ultralisk, Defiler, Overlord, Mutalisk, Queen,
+  Probe, Zealot, Dragoon, High Templar, Reaver, Shuttle, Scout, Corsair, Carrier, Arbiter.
+- All sprites, overlays, shadows and flyers (M4): first person walks `sprites_on_tile_line` with the same fog-of-war rules
+  as the top-down view, drawing enemy projectiles, explosions, deaths, remnants, doodad sprites and unit overlays (additive
+  effects, warp-in tint, cloak/shimmer). Shadows (`modifier == 10`) are projected onto the terrain floor as decals; flyers
+  hover at altitude (`38..63 px`) with shadows underneath. Opaque sprites draw front-to-back into a per-band sprite depth
+  buffer (zero overdraw), with close-up size clamping and alpha-weighted bilinear smoothing when magnified.
+- Standing doodads and all-tileset skies (M5, M6): placed map obstacle doodads (`cv5` groups `>= 1024`) are rebuilt from
+  their HD megatiles with surrounding ground keyed out and drawn as upright quads on their footprints. Water, lava, tar and
+  icy water are detected from SD animated palette indices (`1..13`, `248..254`) across all 8 tilesets; each tileset has its
+  own sky gradient and horizon fog colour (with world-locked starfields on Space Platform and Twilight).
   The Dragoon's art does not turn (StarCraft draws its body facing the camera in every direction), so its eye-level file
   is drawn from the SC Evo mod's Dragoon instead (`tools/sprite3d/model_anim.py`): posed by its own Stand, Walk and
   Attack at the animation script's poses, seen level in the 17 directions with its body turned to each, recoloured to
@@ -470,14 +481,12 @@ The working plan, with milestones and their status, is [`docs/PLAN.md`](docs/PLA
 - The free camera collides with terrain only; the free-moving hero also with buildings and other players' ground units (not its
   own); a possessed unit and the order-driven FPS hero collide like any StarCraft unit. Near a moving unit the camera's prediction
   of the hero can be off for a frame (the simulation corrects it).
-- Enemy projectiles and impacts are not drawn in first person yet (M4); the hero's own tracers and puffs are.
-- Block faces (artificial tilesets) read their art inward from the face; doodads are mounds or blocks until M5 stands them up. Creep effects and water animation are not drawn. Beyond the map edge the world continues as a darkened mirror image of the map,
-  then a plain ground plane (scenery only: nothing can go there).
+- Block faces (artificial tilesets) read their art inward from the face. Creep animation and animated water cycling are not drawn.
+  Beyond the map edge the world continues as a darkened mirror image of the map, then a plain ground plane (scenery only: nothing
+  can go there).
 - Walkability and height levels are read once per map load; creep-induced changes during play are not tracked.
-- Minor black fringe on some sprite edges (opaque-alpha dark texels; not investigated).
-- First person: only the main image of each sprite is drawn (no shadows/overlays); the top-down view draws them all.
 - Top-down: diffuse art only (no emissive/bright layers, no water animation); a Protoss building warping in is drawn tinted and
   see-through rather than with StarCraft's warp texture; hallucinations are not tinted; the creep tile on each tile is picked by
   us (StarCraft picks at random). Control groups, double-click to select a type, hotkeys and the command card are not there (the
   same few keys as in first person).
-- Models are drawn in their rest pose (no animation yet); additive glows, decals and normal maps are skipped.
+- Model additive glows, decals and normal maps are skipped.

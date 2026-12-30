@@ -352,8 +352,11 @@ struct M3Model {
 				uint32_t si = u32(MATM->off + mi * 8 + 4);
 				if (si < MAT->reps) {
 					size_t mo = MAT->off + si * msize;
-					opaque = u32(mo + 20) == 0;
-					b.two_sided = (u32(mo + 16) & 0x8) != 0; b.alpha_test = d[mo + 40] > 0;
+					uint32_t blend = u32(mo + 20);
+					uint8_t at = d[mo + 40];
+					b.two_sided = (u32(mo + 16) & 0x8) != 0; b.alpha_test = at >= 16;
+					opaque = blend == 0 || (blend == 1 && at > 0); // include alpha-blended wing/membrane meshes (e.g. Mutalisk)
+					if (blend == 1 && at > 0) b.two_sided = true;
 					const size_t layers = mo + (MAT->ver >= 20 ? 64 : 52); // diffuse, decal, specular, [gloss], emissive...
 					if (const Entry* L = ref(layers, "LAYR")) image = text(L->off + 4);
 					if (const Entry* L = ref(layers + (MAT->ver >= 16 ? 48 : 36), "LAYR")) glow = text(L->off + 4);

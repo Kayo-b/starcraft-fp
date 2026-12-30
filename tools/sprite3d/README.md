@@ -568,6 +568,21 @@ sprites, reshaped for the eye-level view, with GazPrash's 2d-to-3d-voxelizer.
   255-colour palette; the frames still take their colours from the Remastered frames). Marine poses in
   `out/sprite3d/marine/eye5/vox/`; import over `models/gNN.npz` and run `eyelevel_anim.py` again.
 
+- **Audit & expansion (2026-12-30, `eyelevel-versions/v4-audit`)**:
+  - `relief_check.py` + visual side-by-side audit across all 15 existing eye-level sprites found two structurally broken
+    relief units (**Overlord** `main_042`: 6.19 loose pieces, 15.63 specks, hollow torso, 587.6 red rim px; **Vulture**
+    `main_256`: split cockpit and floating nose shards on 16/17 frames) and 6 units with stray loose fragments/specks
+    (**Drone** 302 bad frames, **Hydralisk** 121, **Lurker** 426, **SCV** 25, **Medic** 31, **Zealot** 30).
+  - Rebuilt **Overlord** (`OverlordSCBW.m3`, IoU 0.825) and **Vulture** (`VultureSCBW.m3`, IoU 0.871) via `model_anim.py`
+    at 0° eye level, and tidied the 6 fragmented files via `anim_tidy.py ... none OUT --rim-team` (49–53 dB PSNR on
+    untouched pixels).
+  - Extended `model_anim.py` (prefix sequence fallback, `AirAttkInit` support, `Init`-group front fitting, untextured
+    batch fallback, `--no-glow`, `--yaw`, `--scale-mul`) and `fp_m3.h` (alpha-blended wing membranes for Mutalisk) to add
+    15 new eye-level unit sprites: **Ghost**, **Ultralisk**, **Mutalisk**, **Wraith**, **High Templar**, **Reaver**,
+    **Dropship**, **Shuttle**, **Scout**, **Defiler**, **Queen**, **Carrier**, **Corsair**, **Arbiter**, **Valkyrie**.
+  - All 30 eye-level files in `../starcraft-data/eyelevel/` pass `relief_check.py` with **0** bad frames (including
+    `--visor` on Firebat).
+
 ## Recommendation
 - **Dragoon: the mod's shape painted by TRELLIS from the sprite** (above) for a solid walker from every side; static
   for now (the mesh has no rig; TRELLIS's colours could be baked onto the mod's own rigged mesh's UVs instead).
