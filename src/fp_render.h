@@ -37,6 +37,29 @@ struct UnitView {
 	int turret_of = -1; double tox = 0, toy = 0; // a turret (Siege Tank, Goliath): index of its hull's entry, offset from the hull (px)
 	int itype = -1;                              // images.dat id of the main image (the turret offsets are the hull image's)
 	double ta[3] = {0, 0, 0}; bool ta_ok = false; // turret: its point on the hull in 3D (game px: right, forward, up), see turret_point
+	double altitude = 0;                          // height above the floor (world px): 0 for ground units, > 0 for flyers
+	bool is_building = false, warp = false;       // grounded building (footprint anchored), Protoss building warping in
+};
+
+// Non-main sprite images drawn in first person (M4): bullets, explosions, deaths, remnants, doodad sprites, unit overlays.
+struct ExtraSprite {
+	double x, y, altitude; // world position and height above floor (px)
+	int owner, image, frame; bool flip;
+	int heading; bool directional; int frame_base;
+	double ox = 0, oy = 0; // image offset (game px)
+	double dim = 1;
+	enum Blend : uint8_t { kNormal = 0, kAdditive = 1, kWarp = 2, kSeeThrough = 3, kShimmer = 4 };
+	uint8_t blend = kNormal, alpha = 255;
+	double depth_bias = 0; // small nudge toward the camera so overlays draw cleanly in front of their parent sprite
+	bool centered = false; // centre vertically on altitude (bullets, explosions, air overlays) instead of grounding bottom
+};
+
+// Ground shadow decal projected onto the terrain floor (M4): from sprite images with modifier == 10.
+struct ShadowDecal {
+	double x, y, hw, hd; // world centre on floor and half-extents (world px)
+	const AnimSprite* sp = nullptr;
+	int frame = 0; bool flip = false;
+	double strength = 0.45;
 };
 
 // What to highlight on top of the scene.
@@ -85,6 +108,8 @@ public:
 	int height() const { return H_; }
 	const RenderParams& params() const { return p_; }
 	const std::vector<UnitView>& units() const { return units_; }
+	int extra_sprites() const { return (int)extras_.size(); }
+	int shadow_decals() const { return (int)shadows_.size(); }
 	double map_w() const { return (double)gs_.map_width; }
 	double map_h() const { return (double)gs_.map_height; }
 
@@ -142,9 +167,10 @@ public:
 	// the previous frame's position they move smoothly, at most one frame (42 ms) behind. 1 (default): exactly where the
 	// simulation has them. dt: seconds since the last call, for the fog of war's fade (default: no fade).
 	void update_units(double between = 1, double dt = 1e9) {
-		units_.clear(); between = std::max(0.0, std::min(1.0, between));
+		units_.clear(); extras_.clear(); shadows_.clear(); between = std::max(0.0, std::min(1.0, between));
 		update_fog(dt);
 		const int bit = viewer_ >= 0 ? 1 << viewer_ : 0; ++memory_tick_;
+		auto fly_alt = [](int elev) { return 38.0 + std::max(0, std::min(10, elev - 12)) * 2.5; };
 		for (auto u : ptr(st_.visible_units)) {
 			auto at = track(u, between); // also for units in the fog: one that comes out of it is drawn on its way
 			// fog of war: other players' units only while the viewer's units see them (neutral units always stay)
@@ -163,7 +189,11 @@ public:
 			{ auto& b = units_.back(); double mh = u->unit_type->hitpoints.raw_value ? u->unit_type->hitpoints.raw_value / 256.0 : 0, ms = u->unit_type->shield_points;
 			  if (mh > 0) b.hp_frac = std::max(0.0, std::min(1.0, (u->hp.raw_value / 256.0) / mh));
 			  if (u->unit_type->has_shield && ms > 0) b.shield_frac = std::max(0.0, std::min(1.0, (u->shield_points.raw_value / 256.0) / ms));
-			  b.look = look; b.dim = fog_at(b.x, b.y); b.src = u; }
+			  b.look = look; b.dim = fog_at(b.x, b.y); b.src = u;
+			  b.is_building = fn_.ut_building(u);
+			  b.warp = mi->modifier == 12;
+			  if (fn_.u_flying(u) || u->sprite->elevation_level >= 12) b.altitude = fly_alt((int)u->sprite->elevation_level);
+			}
 			// Finished buildings and mineral fields with a model: scaled so its footprint covers the unit's (by area); a
 			// cloaked unit stays a sprite (see-through and shimmer are drawn on sprites)
 			if (models_ && model_mode_ >= 1 && fn_.u_completed(u) && look == UnitView::kPlain) {
@@ -193,6 +223,76 @@ public:
 			}
 		}
 		recall();
+		// M4: collect all other sprites from sprites_on_tile_line (bullets, explosions, deaths, remnants, doodad sprites),
+		// every non-main image of visible unit sprites (overlays, muzzle flashes, burning flames, shield hits), and shadows
+		// as floor decals. Uses the same visibility rules as TopDown::collect so both views agree.
+		by_sprite_.assign(4096, -1); unit_sprite_.assign(4096, 0);
+		auto mark_sp = [&](const unit_t* u, int i) {
+			for (int k = 0; u && k < 2; ++k, u = u->subunit) {
+				size_t s = u->sprite->index;
+				if (s < by_sprite_.size()) { unit_sprite_[s] = 1; if (i >= 0) by_sprite_[s] = i; }
+			}
+		};
+		for (auto u : ptr(st_.visible_units)) mark_sp(u, -1);
+		for (size_t i = 0; i < units_.size(); ++i) if (units_[i].src && units_[i].turret_of < 0) mark_sp(units_[i].src, (int)i);
+		for (size_t ly = 0; ly < st_.sprites_on_tile_line.size(); ++ly) for (auto* sp : ptr(st_.sprites_on_tile_line[ly])) {
+			if (fn_.s_hidden(sp)) continue;
+			size_t si = sp->index;
+			int ui = si < by_sprite_.size() ? by_sprite_[si] : -1;
+			if (ui < 0 && si < unit_sprite_.size() && unit_sprite_[si]) continue; // a unit hidden by fog or burrowed
+			if (ui < 0 && viewer_ >= 0 && sp->owner < 8 && sp->owner != viewer_ && !(sp->visibility_flags & bit)) continue; // enemy effect in fog
+			const UnitView* un = ui >= 0 ? &units_[ui] : nullptr;
+			double sx = un ? un->x : (double)sp->position.x, sy = un ? un->y : (double)sp->position.y;
+			double dim = un ? un->dim : fog_at(sx, sy);
+			int look = un ? un->look : UnitView::kPlain;
+			double alt = un ? un->altitude : (sp->elevation_level >= 12 ? fly_alt((int)sp->elevation_level) : sp->elevation_level > 4 ? 14.0 : 0.0);
+			bool is_effect_sprite = !un && sp->elevation_level > 4;
+			int order = 0;
+			for (auto* im : ptr(reverse(sp->images))) {
+				if (fn_.i_flag(im, image_t::flag_hidden)) continue;
+				int mod = im->modifier;
+				if (mod == 10) { // shadow -> floor decal under the unit or flyer
+					if (look == UnitView::kShimmer) continue;
+					const AnimSprite* a = assets_.sprite((int)im->image_type->id);
+					if (a && im->frame_index < a->frames.size()) {
+						const auto& fr = a->frames[im->frame_index];
+						double hw = std::max(4.0, fr.w * 0.25 * 0.5), hd = std::max(4.0, fr.h * 0.25 * 0.5);
+						// In 2D, StarCraft shifts flyer shadows southward to fake height; in 3D they lie directly underneath.
+						double dx = alt > 1 ? 0.0 : im->offset.x * 0.25, dy = alt > 1 ? 0.0 : im->offset.y * 0.25;
+						shadows_.push_back({sx + dx, sy + dy, hw, hd, a, (int)im->frame_index, fn_.i_flag(im, image_t::flag_horizontally_flipped), alt > 1 ? 0.32 : 0.44});
+					}
+					continue;
+				}
+				if (un && im == sp->main_image) continue; // unit's main image (or turret main image) is already in units_
+				if (un && un->model && mod != 9 && mod != 17) continue; // 3D model replaces structural overlays; keep effect overlays (fire/shields)
+				int img_id = anim_id((int)im->image_type->id);
+				const AnimSprite* a = assets_.sprite_cached(img_id);
+				if (!a || im->frame_index >= a->frames.size()) continue;
+				uint8_t blend = ExtraSprite::kNormal, alpha = 255;
+				int owner = sp->owner;
+				if (mod == 9 || mod == 17) { blend = ExtraSprite::kAdditive; owner = -1; }
+				else if (mod == 12) blend = ExtraSprite::kWarp;
+				else if (look == UnitView::kShimmer || mod == 8) blend = ExtraSprite::kShimmer;
+				else if (look == UnitView::kSeeThrough || mod == 3) { blend = ExtraSprite::kSeeThrough; alpha = 128; }
+				else if (mod == 2 || mod == 4) { blend = ExtraSprite::kSeeThrough; alpha = (uint8_t)(255 - 16 * std::max(0, std::min(8, (int)im->modifier_data1))); }
+				bool dir_frames = (im->flags & image_t::flag_has_directional_frames) != 0;
+				bool flip = (im->flags & image_t::flag_horizontally_flipped) != 0;
+				int hdg = un ? un->heading : 0;
+				if (!un && dir_frames) {
+					int off = std::max(0, std::min(16, (int)im->frame_index - (int)im->frame_index_base));
+					hdg = ((flip ? (32 - off) : off) * 8) & 255;
+				}
+				ExtraSprite ex{};
+				ex.x = sx; ex.y = sy; ex.altitude = alt;
+				ex.owner = owner; ex.image = img_id; ex.frame = (int)im->frame_index; ex.flip = flip;
+				ex.heading = hdg; ex.directional = dir_frames; ex.frame_base = (int)im->frame_index_base;
+				ex.ox = im->offset.x; ex.oy = im->offset.y; ex.dim = dim;
+				ex.blend = blend; ex.alpha = alpha;
+				ex.depth_bias = (un ? 0.02 : 0.0) + 0.002 * (++order);
+				ex.centered = is_effect_sprite || blend == ExtraSprite::kAdditive;
+				extras_.push_back(ex);
+			}
+		}
 	}
 	// Fog of war (with a viewer): how bright the terrain and what stands on it are drawn at (x,y): kLit where the viewer
 	// sees now, kFogged where it has seen before, kUnexplored elsewhere; between tile centres blended. 1 without a viewer.
@@ -259,13 +359,47 @@ public:
 		zbuf_.assign((size_t)W_ * H_, kFar);
 		idbuf_.assign((size_t)W_ * H_, -1);
 		std::vector<Vis> vis = visible(cam, hide, v);
-		std::sort(vis.begin(), vis.end(), [](const Vis& a, const Vis& b) { return a.depth > b.depth; });
+		// Partition sprites into opaque (drawn front-to-back into a per-band sprite depth buffer to eliminate overdraw)
+		// and translucent / effects (drawn back-to-front over the opaque pass so blending and shimmer compose cleanly).
+		std::vector<VisItem> opaque, trans;
+		opaque.reserve(vis.size() + extras_.size());
+		for (auto& vi : vis) {
+			const UnitView& un = units_[vi.idx];
+			if (un.model) continue;
+			if (un.look == UnitView::kPlain && !un.warp) opaque.push_back({vi.depth, vi.sx, vi.idx, false});
+			else trans.push_back({vi.depth, vi.sx, vi.idx, false});
+		}
+		for (size_t i = 0; i < extras_.size(); ++i) {
+			const ExtraSprite& ex = extras_[i];
+			double rx = ex.x - cam.x, ry = ex.y - cam.y;
+			double depth = rx * v.dirx + ry * v.diry - ex.depth_bias;
+			if (depth < 4 || depth > p_.view_dist) continue;
+			double sx = W_ / 2.0 + (rx * (-v.diry) + ry * v.dirx) / depth * v.proj;
+			if (ex.blend == ExtraSprite::kNormal && ex.alpha == 255) opaque.push_back({depth, sx, (int)i, true});
+			else trans.push_back({depth, sx, (int)i, true});
+		}
+		std::sort(opaque.begin(), opaque.end(), [](const VisItem& a, const VisItem& b) { return a.depth < b.depth; }); // near -> far
+		std::sort(trans.begin(), trans.end(), [](const VisItem& a, const VisItem& b) { return a.depth > b.depth; });   // far -> near
+		prepare_shadows(cam, v);
 		prepare_models(cam, hide, v);
 
 		auto band = [&](int xa, int xb) {
 			for (int sx = xa; sx < xb; ++sx) column(cam, sx, v, fb);
+			draw_shadows(cam, v, fb, xa, xb);
 			raster_models(v, fb, xa, xb);
-			for (auto& vi : vis) if (!units_[vi.idx].model) sprite(cam, units_[vi.idx], vi.depth, vi.sx, v, fb, xa, xb);
+			// Per-band sprite depth buffer initialized from terrain+models so zbuf_ stays pristine for pick_center().
+			const int bw = xb - xa;
+			thread_local std::vector<float> szbuf;
+			szbuf.resize((size_t)H_ * bw);
+			for (int y = 0; y < H_; ++y) std::memcpy(&szbuf[(size_t)y * bw], &zbuf_[(size_t)y * W_ + xa], (size_t)bw * sizeof(float));
+			for (const auto& it : opaque) {
+				if (!it.extra) sprite(cam, units_[it.idx], it.depth, it.sx, v, fb, xa, xb, szbuf.data(), bw, true);
+				else draw_extra(cam, extras_[it.idx], it.depth, it.sx, v, fb, xa, xb, szbuf.data(), bw, true);
+			}
+			for (const auto& it : trans) {
+				if (!it.extra) sprite(cam, units_[it.idx], it.depth, it.sx, v, fb, xa, xb, szbuf.data(), bw, false);
+				else draw_extra(cam, extras_[it.idx], it.depth, it.sx, v, fb, xa, xb, szbuf.data(), bw, false);
+			}
 		};
 		unsigned n = threads ? threads : std::max(1u, std::min(12u, std::thread::hardware_concurrency()));
 		if (n <= 1) { band(0, W_); }
@@ -274,6 +408,7 @@ public:
 			for (unsigned t = 0; t < n; ++t) { int xa = (int)((long)W_ * t / n), xb = (int)((long)W_ * (t + 1) / n); th.emplace_back(band, xa, xb); }
 			for (auto& t : th) t.join();
 		}
+		std::sort(vis.begin(), vis.end(), [](const Vis& a, const Vis& b) { return a.depth > b.depth; });
 		if (ov) for (auto& vi : vis) {
 			const UnitView& un = units_[vi.idx]; if (!un.ptr || un.turret_of >= 0) continue; // remembered, or not detected: no brackets, no health bar; a turret is marked with its hull
 			bool sel = std::find(ov->selected.begin(), ov->selected.end(), un.ptr) != ov->selected.end();
@@ -353,8 +488,66 @@ private:
 	}
 	struct View { double dirx, diry, planex, planey, proj, horizon; double eye_h; }; // eye_h: eye height above level-0 ground (px)
 	struct Vis { double depth, sx; int idx; };
+	struct VisItem { double depth, sx; int idx; bool extra; };
 	struct Draw { const AnimSprite* sp; int frame; bool flip; int x0, x1, y0, y1; double wpx, hpx; };
-	static uint32_t pack(double r, double g, double b) { return 0xFF000000u | ((uint32_t)std::min(255.0, r) << 16) | ((uint32_t)std::min(255.0, g) << 8) | (uint32_t)std::min(255.0, b); }
+	struct PShadow { const ShadowDecal* dec; double depth, flh; int x0, x1, y0, y1; };
+	static uint32_t pack(double r, double g, double b) { return 0xFF000000u | ((uint32_t)std::min(255.0, std::max(0.0, r)) << 16) | ((uint32_t)std::min(255.0, std::max(0.0, g)) << 8) | (uint32_t)std::min(255.0, std::max(0.0, b)); }
+
+	// Project visible floor shadows once per frame; draw_shadows darkens terrain pixels whose world point lands in them.
+	void prepare_shadows(const Camera& cam, const View& v) {
+		pshadows_.clear();
+		const double max_sh = std::min(p_.view_dist, 1200.0);
+		for (const ShadowDecal& sh : shadows_) {
+			if (!sh.sp) continue;
+			double rx = sh.x - cam.x, ry = sh.y - cam.y, depth = rx * v.dirx + ry * v.diry;
+			if (depth < -sh.hw - sh.hd || depth > max_sh) continue;
+			double flh = terrain_.floor_height(sh.x, sh.y);
+			int x0 = W_, x1 = 0, y0 = H_, y1 = 0; bool any = false;
+			for (int cy = -1; cy <= 1; cy += 2) for (int cx = -1; cx <= 1; cx += 2) {
+				double px = sh.x + cx * sh.hw - cam.x, py = sh.y + cy * sh.hd - cam.y;
+				double d = px * v.dirx + py * v.diry;
+				if (d < 2.0) d = 2.0;
+				double sx = W_ / 2.0 + (-px * v.diry + py * v.dirx) / d * v.proj;
+				double sy = v.horizon + (v.eye_h - flh) * v.proj / d;
+				x0 = std::min(x0, (int)std::floor(sx)); x1 = std::max(x1, (int)std::ceil(sx) + 1);
+				y0 = std::min(y0, (int)std::floor(sy)); y1 = std::max(y1, (int)std::ceil(sy) + 1);
+				any = true;
+			}
+			if (!any || x1 <= 0 || x0 >= W_ || y1 <= 0 || y0 >= H_) continue;
+			x0 = std::max(0, x0); x1 = std::min(W_, x1); y0 = std::max(0, y0); y1 = std::min(H_, y1);
+			pshadows_.push_back({&sh, std::max(2.0, depth), flh, x0, x1, y0, y1});
+		}
+	}
+	void draw_shadows(const Camera& cam, const View& v, uint32_t* fb, int xa, int xb) const {
+		for (const PShadow& ps : pshadows_) {
+			int x0 = std::max(xa, ps.x0), x1 = std::min(xb, ps.x1);
+			if (x0 >= x1) continue;
+			const ShadowDecal& sh = *ps.dec;
+			const auto& fr = sh.sp->frames[sh.frame];
+			const double d_tol = std::hypot(sh.hw, sh.hd) + 32.0, inv_2hw = 0.5 / sh.hw, inv_2hd = 0.5 / sh.hd;
+			for (int sx = x0; sx < x1; ++sx) {
+				double camx = 2.0 * sx / W_ - 1.0, rdx = v.dirx + v.planex * camx, rdy = v.diry + v.planey * camx;
+				for (int sy = ps.y0; sy < ps.y1; ++sy) {
+					size_t i = (size_t)sy * W_ + sx;
+					float d = zbuf_[i];
+					if (d >= kFar || std::fabs(d - ps.depth) > d_tol) continue;
+					double wx = cam.x + rdx * d, wy = cam.y + rdy * d;
+					double dx = wx - sh.x, dy = wy - sh.y;
+					if (std::fabs(dx) > sh.hw || std::fabs(dy) > sh.hd) continue;
+					if (std::fabs(terrain_.floor_height(wx, wy) - ps.flh) > 16.0) continue;
+					double u = dx * inv_2hw + 0.5, vv = dy * inv_2hd + 0.5;
+					if (sh.flip) u = 1.0 - u;
+					int tx = fr.x + std::max(0, std::min(fr.w - 1, (int)(u * fr.w)));
+					int ty = fr.y + std::max(0, std::min(fr.h - 1, (int)(vv * fr.h)));
+					uint8_t t[4]; sh.sp->texel(tx, ty, t);
+					if (t[3] < 24) continue;
+					double k = 1.0 - sh.strength * (t[3] / 255.0);
+					uint32_t c = fb[i];
+					fb[i] = pack(((c >> 16) & 255) * k, ((c >> 8) & 255) * k, (c & 255) * k);
+				}
+			}
+		}
+	}
 
 	int id_at(int x, int y) const { if (idbuf_.empty()) return -1; x = std::max(0, std::min(W_ - 1, x)); y = std::max(0, std::min(H_ - 1, y)); return idbuf_[(size_t)y * W_ + x]; }
 
@@ -648,6 +841,52 @@ private:
 		}
 		return vis;
 	}
+	// Floor height for a grounded building: anchored to its footprint so edges on uneven ground never float.
+	double footprint_height(const UnitView& un) const {
+		double h = terrain_.floor_height(un.x, un.y);
+		if (!un.is_building || un.altitude > 0) return h;
+		double r = std::min(un.r, 48.0);
+		if (r >= 8.0) {
+			h = std::min({h, terrain_.floor_height(un.x - r, un.y - r), terrain_.floor_height(un.x + r, un.y - r),
+				terrain_.floor_height(un.x - r, un.y + r), terrain_.floor_height(un.x + r, un.y + r)});
+		}
+		return h;
+	}
+	// Close-up size clamp: prevents huge magnified billboards from blowing up fill cost when standing right next to them.
+	void clamp_draw(Draw& d, bool grounded) const {
+		const double max_w = W_ * 2.0, max_h = H_ * 2.0;
+		if (d.wpx <= max_w && d.hpx <= max_h) return;
+		double k = std::min(max_w / std::max(1.0, d.wpx), max_h / std::max(1.0, d.hpx));
+		double cx = (d.x0 + d.x1) * 0.5, cy = grounded ? (double)d.y1 : (d.y0 + d.y1) * 0.5;
+		d.wpx *= k; d.hpx *= k;
+		d.x0 = (int)std::floor(cx - d.wpx * 0.5); d.x1 = (int)std::ceil(cx + d.wpx * 0.5);
+		if (grounded) { d.y1 = (int)std::lround(cy); d.y0 = (int)std::floor(cy - d.hpx); }
+		else { d.y0 = (int)std::floor(cy - d.hpx * 0.5); d.y1 = (int)std::ceil(cy + d.hpx * 0.5); }
+	}
+	// Alpha-weighted 2x2 bilinear sample when magnified up close (prevents dark transparent neighbours from creating fringes).
+	static void sample_smooth(const AnimSprite& sp, const AnimSprite::Frame& fr, double u, double vv, bool smooth, uint8_t out[4], int& tmask) {
+		if (!smooth || fr.w <= 1 || fr.h <= 1) {
+			int tx = fr.x + std::max(0, std::min(fr.w - 1, (int)(u * fr.w)));
+			int ty = fr.y + std::max(0, std::min(fr.h - 1, (int)(vv * fr.h)));
+			sp.texel(tx, ty, out); tmask = sp.team_mask(tx, ty); return;
+		}
+		double fx = u * fr.w - 0.5, fy = vv * fr.h - 0.5;
+		int x0 = (int)std::floor(fx), y0 = (int)std::floor(fy);
+		double ax = fx - x0, ay = fy - y0;
+		auto cx = [&](int x) { return fr.x + std::max(0, std::min(fr.w - 1, x)); };
+		auto cy = [&](int y) { return fr.y + std::max(0, std::min(fr.h - 1, y)); };
+		int xs[2] = {cx(x0), cx(x0 + 1)}, ys[2] = {cy(y0), cy(y0 + 1)};
+		double ws[4] = {(1 - ax) * (1 - ay), ax * (1 - ay), (1 - ax) * ay, ax * ay};
+		double r = 0, g = 0, b = 0, a = 0, wsum = 0, tm = 0;
+		for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i) {
+			uint8_t t[4]; sp.texel(xs[i], ys[j], t);
+			double w = ws[j * 2 + i]; a += w * t[3];
+			if (t[3] > 0) { double wa = w * t[3]; r += wa * t[0]; g += wa * t[1]; b += wa * t[2]; tm += wa * sp.team_mask(xs[i], ys[j]); wsum += wa; }
+		}
+		out[3] = (uint8_t)std::min(255.0, std::max(0.0, a));
+		if (wsum > 0) { out[0] = (uint8_t)(r / wsum); out[1] = (uint8_t)(g / wsum); out[2] = (uint8_t)(b / wsum); tmask = (int)(tm / wsum); }
+		else { out[0] = out[1] = out[2] = 0; tmask = 0; }
+	}
 	// Screen rectangle and frame of a unit's billboard (shared by drawing, picking and overlays).
 	Draw geometry(const Camera& cam, const UnitView& un, double depth, double sxc, const View& v) const {
 		const double PI = 3.14159265358979323846;
@@ -655,7 +894,8 @@ private:
 		// Eye-level frames unless the view looks down on the unit steeply (from a cliff), where the original art, drawn
 		// from 31 degrees above, is the truer picture. A turret is eye-level only with its hull.
 		bool eye = eyelevel_ && assets_.sprite_cached(hull.image) && assets_.eyelevel_cached(hull.image) && (un.turret_of < 0 || assets_.eyelevel_cached(un.image));
-		if (eye) eye = std::atan2(v.eye_h - terrain_.floor_height(un.x, un.y) - kEyeLevelMid, depth) < kEyeLevelMaxDeg * PI / 180;
+		double fh = footprint_height(un);
+		if (eye) eye = std::atan2(v.eye_h - (fh + un.altitude) - kEyeLevelMid, depth) < kEyeLevelMaxDeg * PI / 180;
 		Draw d{}; d.sp = assets_.sprite_cached(un.image); d.frame = un.frame; d.flip = un.flip;
 		if (eye && d.sp) d.sp = assets_.eyelevel_cached(un.image);
 		if (d.sp && un.directional) { // OpenBW direction->frame rule, with heading relative to the camera bearing
@@ -667,7 +907,7 @@ private:
 		if (d.sp && (d.frame < 0 || d.frame >= (int)d.sp->frames.size())) d.sp = nullptr;
 		const AnimSprite* hs = un.turret_of >= 0 ? (eye ? assets_.eyelevel_cached(hull.image) : assets_.sprite_cached(hull.image)) : nullptr;
 		if (un.turret_of >= 0 && !hs) d.sp = nullptr;
-		double base = v.horizon + (v.eye_h - terrain_.floor_height(un.x, un.y)) * v.proj / depth; // the floor the unit stands on
+		double base = v.horizon + (v.eye_h - (fh + un.altitude)) * v.proj / depth; // the floor (or flyer altitude) the unit stands on
 		if (d.sp) {
 			// The art stands on the floor at the unit's position: the sprite's median frame bottom is its ground line,
 			// the same for all frames so animations do not bob. (The original renderer centres the box on the
@@ -704,19 +944,25 @@ private:
 			d.x1 = (int)(sxc + cx * v.proj / depth + d.wpx / 2);
 			d.y0 = (int)(base + top * v.proj / depth);
 			d.y1 = (int)(base + bot * v.proj / depth);
+			if (un.turret_of < 0) clamp_draw(d, un.altitude <= 0);
 		} else if (un.turret_of >= 0) { d.x0 = d.x1 = d.y0 = d.y1 = 0; // no picture: nothing
 		} else { d.wpx = un.r * 2 * v.proj / depth; d.hpx = un.hgt * v.proj / depth;
-			d.x0 = (int)(sxc - d.wpx / 2); d.x1 = (int)(sxc + d.wpx / 2); d.y0 = (int)(base - d.hpx); d.y1 = (int)base; }
+			d.x0 = (int)(sxc - d.wpx / 2); d.x1 = (int)(sxc + d.wpx / 2); d.y0 = (int)(base - d.hpx); d.y1 = (int)base;
+			clamp_draw(d, un.altitude <= 0); }
 		return d;
 	}
 
-
 	// Half the colour, half what is behind: a cloaked unit the viewer sees.
 	static uint32_t see_through(uint32_t c, uint32_t behind) { return 0xFF000000u | (((c & 0xFEFEFEu) >> 1) + ((behind & 0xFEFEFEu) >> 1)); }
-	void sprite(const Camera& cam, const UnitView& un, double depth, double sxc, const View& v, uint32_t* fb, int xa, int xb) {
+	static uint32_t alpha_blend(double r, double g, double b, int a, uint32_t behind) {
+		double k = a / 255.0, ik = 1.0 - k;
+		return pack(r * k + ((behind >> 16) & 255) * ik, g * k + ((behind >> 8) & 255) * ik, b * k + (behind & 255) * ik);
+	}
+	void sprite(const Camera& cam, const UnitView& un, double depth, double sxc, const View& v, uint32_t* fb, int xa, int xb, float* szbuf, int bw, bool write_z) {
 		Draw d = geometry(cam, un, depth, sxc, v);
 		if (d.sp) {
 			const auto& fr = d.sp->frames[d.frame];
+			const bool smooth = d.wpx > fr.w * 1.25 || d.hpx > fr.h * 1.25;
 			double shade = std::max(0.4, 1.0 - depth / 1400.0) * un.dim, pc[3]; player_rgb(un.owner, pc);
 			// Shimmer: inside the unit's outline, what is behind it shows displaced up and down (read from a copy of the
 			// column, which only this thread draws), a little brighter, moving with the simulation's frames.
@@ -725,10 +971,10 @@ private:
 				double u = (x - d.x0 + 0.5) / std::max(1.0, d.wpx); if (d.flip) u = 1.0 - u;
 				if (un.look == UnitView::kShimmer) { behind.resize((size_t)std::max(0, yb - ya)); for (int y = ya; y < yb; ++y) behind[y - ya] = fb[(size_t)y * W_ + x]; }
 				for (int y = std::max(0, d.y0); y < std::min(H_, d.y1); ++y) {
-					if (depth > zbuf_[(size_t)y * W_ + x]) continue; // behind terrain at this pixel
+					size_t si = (size_t)y * bw + (x - xa);
+					if (depth > szbuf[si]) continue; // behind terrain, model or closer opaque sprite
 					double vv = (y - d.y0 + 0.5) / std::max(1.0, d.hpx);
-					int tx = fr.x + (int)(u * fr.w), ty = fr.y + (int)(vv * fr.h);
-					uint8_t t[4]; d.sp->texel(tx, ty, t);
+					uint8_t t[4]; int m = 0; sample_smooth(*d.sp, fr, u, vv, smooth, t, m);
 					if (t[3] < 128) continue;
 					uint32_t& out = fb[(size_t)y * W_ + x];
 					if (un.look == UnitView::kShimmer) {
@@ -737,18 +983,102 @@ private:
 						continue;
 					}
 					double r = t[0], g = t[1], b = t[2];
-					if (un.owner < 8) if (int m = d.sp->team_mask(tx, ty)) { // blend toward the player colour, keeping the diffuse shading
+					if (un.owner < 8 && m) { // blend toward the player colour, keeping the diffuse shading
 						double k = m / 255.0, lum = (0.3 * r + 0.59 * g + 0.11 * b) / 255.0 * 1.6;
 						r = r * (1 - k) + pc[0] * lum * k; g = g * (1 - k) + pc[1] * lum * k; b = b * (1 - k) + pc[2] * lum * k;
 					}
-					uint32_t c = pack(r * shade, g * shade, b * shade);
-					out = un.look == UnitView::kSeeThrough ? see_through(c, out) : c;
+					if (un.warp) {
+						r = (r * 0.5 + 60) * shade; g = (g * 0.6 + 90) * shade; b = (b * 0.6 + 150) * shade;
+						out = alpha_blend(r, g, b, (int)(t[3] * 0.75), out);
+					} else if (un.look == UnitView::kSeeThrough) {
+						out = see_through(pack(r * shade, g * shade, b * shade), out);
+					} else if (t[3] < 240) {
+						out = alpha_blend(r * shade, g * shade, b * shade, t[3], out);
+						if (write_z && t[3] >= 200) szbuf[si] = (float)depth;
+					} else {
+						out = pack(r * shade, g * shade, b * shade);
+						if (write_z) szbuf[si] = (float)depth;
+					}
 				}
 			}
 		} else if (un.look != UnitView::kShimmer && un.turret_of < 0) { // flat fallback in the player colour
 			double pc[3]; player_rgb(un.owner, pc); uint32_t c = pack(pc[0] * un.dim, pc[1] * un.dim, pc[2] * un.dim);
-			for (int x = std::max(xa, d.x0); x <= std::min(xb - 1, d.x1); ++x) for (int y = std::max(0, d.y0); y < std::min(H_, d.y1); ++y) if (depth <= zbuf_[(size_t)y * W_ + x]) {
-				uint32_t& out = fb[(size_t)y * W_ + x]; out = un.look == UnitView::kSeeThrough ? see_through(c, out) : c; }
+			for (int x = std::max(xa, d.x0); x <= std::min(xb - 1, d.x1); ++x) for (int y = std::max(0, d.y0); y < std::min(H_, d.y1); ++y) {
+				size_t si = (size_t)y * bw + (x - xa);
+				if (depth <= szbuf[si]) { uint32_t& out = fb[(size_t)y * W_ + x]; out = un.look == UnitView::kSeeThrough ? see_through(c, out) : c; if (write_z) szbuf[si] = (float)depth; }
+			}
+		}
+	}
+
+	// Draw a non-main sprite image (bullet, explosion, death, remnant, doodad sprite, unit overlay).
+	void draw_extra(const Camera& cam, const ExtraSprite& ex, double depth, double sxc, const View& v, uint32_t* fb, int xa, int xb, float* szbuf, int bw, bool write_z) const {
+		const double PI = 3.14159265358979323846;
+		const AnimSprite* sp = assets_.sprite_cached(ex.image);
+		if (!sp) return;
+		int frame = ex.frame; bool flip = ex.flip;
+		if (ex.directional) {
+			double bearing = std::atan2(ex.x - cam.x, -(ex.y - cam.y)) * 256.0 / (2 * PI);
+			int rel = (((ex.heading - (int)std::lround(bearing)) % 256) + 256) % 256;
+			int off = (rel + 4) / 8; flip = false; if (off > 16) { off = 32 - off; flip = true; }
+			frame = ex.frame_base + off;
+		}
+		if (frame < 0 || frame >= (int)sp->frames.size()) return;
+		const auto& fr = sp->frames[frame];
+		const double sf = 0.25;
+		double base = v.horizon + (v.eye_h - (terrain_.floor_height(ex.x, ex.y) + ex.altitude)) * v.proj / depth;
+		double cx = (fr.xoff + fr.w / 2.0 - sp->box_w / 2.0) * sf; if (flip) cx = -cx;
+		cx += ex.ox;
+		double top = ex.centered ? (fr.yoff - sp->box_h / 2.0) * sf + ex.oy : (fr.yoff - sp->ground) * sf + ex.oy;
+		double bot = top + fr.h * sf;
+		Draw d{}; d.sp = sp; d.frame = frame; d.flip = flip;
+		d.wpx = fr.w * sf * v.proj / depth; d.hpx = fr.h * sf * v.proj / depth;
+		d.x0 = (int)(sxc + cx * v.proj / depth - d.wpx / 2); d.x1 = (int)(sxc + cx * v.proj / depth + d.wpx / 2);
+		d.y0 = (int)(base + top * v.proj / depth); d.y1 = (int)(base + bot * v.proj / depth);
+		clamp_draw(d, !ex.centered && ex.altitude <= 0);
+		int x0 = std::max(xa, d.x0), x1 = std::min(xb, d.x1), y0 = std::max(0, d.y0), y1 = std::min(H_, d.y1);
+		if (x0 >= x1 || y0 >= y1) return;
+		const bool smooth = d.wpx > fr.w * 1.25 || d.hpx > fr.h * 1.25;
+		double shade = std::max(0.4, 1.0 - depth / 1400.0) * ex.dim, pc[3]; player_rgb(ex.owner, pc);
+		thread_local std::vector<uint32_t> behind; const double phase = st_.current_frame * 0.45; const int ya = std::max(0, d.y0 - 4), yb = std::min(H_, d.y1 + 4);
+		for (int x = x0; x < x1; ++x) {
+			double u = (x - d.x0 + 0.5) / std::max(1.0, d.wpx); if (flip) u = 1.0 - u;
+			if (ex.blend == ExtraSprite::kShimmer) { behind.resize((size_t)std::max(0, yb - ya)); for (int y = ya; y < yb; ++y) behind[y - ya] = fb[(size_t)y * W_ + x]; }
+			for (int y = y0; y < y1; ++y) {
+				size_t si = (size_t)y * bw + (x - xa);
+				if (depth > szbuf[si]) continue;
+				double vv = (y - d.y0 + 0.5) / std::max(1.0, d.hpx);
+				uint8_t t[4]; int m = 0; sample_smooth(*sp, fr, u, vv, smooth, t, m);
+				if (ex.blend == ExtraSprite::kAdditive) {
+					if (t[3] < 16) continue;
+					double k = (t[3] / 255.0) * ex.dim;
+					uint32_t& out = fb[(size_t)y * W_ + x];
+					out = pack(((out >> 16) & 255) + t[0] * k, ((out >> 8) & 255) + t[1] * k, (out & 255) + t[2] * k);
+					continue;
+				}
+				if (t[3] < 128) continue;
+				uint32_t& out = fb[(size_t)y * W_ + x];
+				if (ex.blend == ExtraSprite::kShimmer) {
+					int src = std::max(ya, std::min(yb - 1, y + (int)std::lround(3 * std::sin(x * 0.35 + y * 0.15 + phase))));
+					uint32_t c = behind[src - ya]; out = pack(((c >> 16) & 255) + 14, ((c >> 8) & 255) + 14, (c & 255) + 18);
+					continue;
+				}
+				double r = t[0], g = t[1], b = t[2];
+				if (ex.owner >= 0 && ex.owner < 8 && m) {
+					double k = m / 255.0, lum = (0.3 * r + 0.59 * g + 0.11 * b) / 255.0 * 1.6;
+					r = r * (1 - k) + pc[0] * lum * k; g = g * (1 - k) + pc[1] * lum * k; b = b * (1 - k) + pc[2] * lum * k;
+				}
+				if (ex.blend == ExtraSprite::kWarp) {
+					out = alpha_blend((r * 0.5 + 60) * shade, (g * 0.6 + 90) * shade, (b * 0.6 + 150) * shade, (int)(t[3] * 0.75), out);
+				} else if (ex.blend == ExtraSprite::kSeeThrough) {
+					out = alpha_blend(r * shade, g * shade, b * shade, t[3] * ex.alpha / 255, out);
+				} else if (t[3] < 240) {
+					out = alpha_blend(r * shade, g * shade, b * shade, t[3], out);
+					if (write_z && t[3] >= 200) szbuf[si] = (float)depth;
+				} else {
+					out = pack(r * shade, g * shade, b * shade);
+					if (write_z) szbuf[si] = (float)depth;
+				}
+			}
 		}
 	}
 
@@ -772,7 +1102,9 @@ private:
 	state& st_; game_state& gs_; state_functions& fn_; Assets& assets_;
 	int W_, H_; RenderParams p_; const HdTiles* tiles_;
 	Terrain terrain_; int mw_ = 0, mh_ = 0; std::vector<uint8_t> grid_; double avg_[3] = {0, 0, 0};
-	std::vector<UnitView> units_; std::vector<float> zbuf_; // per-pixel depth of the terrain and models (kFar for sky and fog)
+	std::vector<UnitView> units_; std::vector<ExtraSprite> extras_; std::vector<ShadowDecal> shadows_; std::vector<PShadow> pshadows_;
+	std::vector<int> by_sprite_; std::vector<uint8_t> unit_sprite_;
+	std::vector<float> zbuf_; // per-pixel depth of the terrain and models (kFar for sky and fog)
 	std::vector<int32_t> idbuf_;                             // per pixel: the units_ index of the model drawn there, -2 static model, -1 none
 	ModelLibrary* models_ = nullptr; int model_mode_ = kModelsBuildings; int viewer_ = -1; bool eyelevel_ = true;
 	struct StaticModel { const M3Model* m; double x, y, scale, yaw; int owner; };
