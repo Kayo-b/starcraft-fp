@@ -82,7 +82,7 @@ def script_groups(ex, image):
     highest = struct.unpack_from('<I', raw, addr + 4)[0]
     starts = struct.unpack_from('<%dH' % ((highest + 2) & ~1), raw, addr + 8)
     out = {}
-    for name, a in (('Init', 0), ('GndAttkInit', 2), ('Walking', 11)):
+    for name, a in (('Init', 0), ('GndAttkInit', 2), ('AirAttkInit', 3), ('Walking', 11)):
         pc, seen, groups, ticks, moved = starts[a] if a < len(starts) else 0, set(), [], 0, 0
         while pc and pc not in seen:
             seen.add(pc)
@@ -146,6 +146,9 @@ class Model:
         self.fat, self.f2s = np.array(fat), np.array(f2s)
         self.tex, self.alpha = {}, {}
         for t in sorted(set(ftex) | (set(fglow) - {-1})):
+            if t < 0:
+                self.tex[t] = np.full((2, 2, 3), 120, np.uint8)
+                continue
             self.tex[t] = np.asarray(Image.open('%s_t%d.ppm' % (prefix, t)).convert('RGB'))
             a = '%s_t%d_alpha.pgm' % (prefix, t)
             if os.path.exists(a):
@@ -309,30 +312,33 @@ def group_job(job):
 
 # ---- main ----
 
-def fit_front(P, mask, tilt, axis, bw, bh, log):
+def fit_front(P, mask, tilt, axis, bw, bh, log, force_yaw=None):
     """Turn, size and height of the model (points P, model units, z up), its origin kept on the unit's point (the turning
     axis: the box centre column + axis), so its outline through the sprite camera from the front (direction 16) covers
-    the original's front view. Start: size from the heights, the bottoms level, facing the camera or away (the better);
-    then a coordinate search. One view cannot place the model along it, and moving it sideways would swing it round
-    the unit's point when it turns: so only the height moves."""
-    rows = np.nonzero(mask)[0]
+    the original's front view. Start: size from heights or widths, facing the camera or away (the better, or force_yaw);
+    then a coordinate search."""
+    rows, cols = np.nonzero(mask)
     R = camera(tilt, 16 * 360.0 / 32)
     def score(yaw, s, tz, step=2):
         return outline_iou(place(P, yaw, s, np.array([0.0, 0.0, tz])), [mask], tilt, axis, bw, bh, step, dirs=[16])
     best = None
-    for yaw in (0.0, 180.0):
+    yaws = (float(force_yaw),) if force_yaw is not None else (0.0, 180.0)
+    for yaw in yaws:
         p = place(P, yaw, 1.0, np.zeros(3)) @ R.T
-        s = (rows.max() - rows.min() + 1) / max(np.ptp(p[:, 1]), 1e-9)
-        p = place(P, yaw, s, np.zeros(3)) @ R.T
-        dv = (rows.max() + 0.5 - bh / 2.0) - p[:, 1].max()  # how far down the model's lowest point must go
-        tz = -dv / np.cos(np.radians(tilt))                   # raising it by tz moves it up by tz cos(tilt)
-        v = score(yaw, s, tz, 3)
-        log('fit: start yaw %.0f, scale %.1f HD px per unit, IoU %.3f' % (yaw, s, v))
-        if best is None or v > best[0]:
-            best = [v, yaw, s, tz]
+        sh = (rows.max() - rows.min() + 1) / max(np.ptp(p[:, 1]), 1e-9)
+        sw = (cols.max() - cols.min() + 1) / max(np.ptp(p[:, 0]), 1e-9)
+        for s in (sh, sw, 0.5 * (sh + sw)):
+            p2 = place(P, yaw, s, np.zeros(3)) @ R.T
+            dv = (rows.max() + 0.5 - bh / 2.0) - p2[:, 1].max()
+            tz = -dv / np.cos(np.radians(tilt))
+            v = score(yaw, s, tz, 3)
+            if best is None or v > best[0]:
+                best = [v, yaw, s, tz]
+    log('fit: start yaw %.0f, scale %.1f HD px per unit, IoU %.3f' % (best[1], best[2], best[0]))
     v, yaw, s, tz = best
     for rnd in range(4):
-        for k, h in ((1, 8.0), (2, 0.04 * s), (3, 4.0)):
+        steps = ((2, 0.04 * s), (3, 4.0)) if force_yaw is not None else ((1, 8.0), (2, 0.04 * s), (3, 4.0))
+        for k, h in steps:
             hh = h / 2 ** rnd
             for sign in (-1, 1):
                 while True:
@@ -347,16 +353,32 @@ def fit_front(P, mask, tilt, axis, bw, bh, log):
     return yaw, s, np.array([0.0, 0.0, tz]), v
 
 
-def fit_and_colours(S, mdl, f, a, log):
-    """The fit on the original's front view and the recolour learnt there."""
+def find_seq(names, want):
+    """Exact sequence name, else prefix match (e.g. 'Attack 01'), else 'Stand' / first sequence."""
+    if want in names:
+        return names.index(want)
+    for i, n in enumerate(names):
+        if n.startswith(want):
+            return i
+    if want != 'Stand':
+        return find_seq(names, 'Stand')
+    return 0
+
+
+def fit_and_colours(S, mdl, f, a, log, init_g=0, force_yaw=None, scale_mul=1.0):
+    """The fit on the original's front view (Init group, direction 16) and the recolour learnt there."""
     names = sequences(f)
-    stand = names.index('Stand')
-    V0 = skinned(f, *pose_at(f, stand, 0))
+    stand = find_seq(names, 'Stand')
+    V0 = skinned(f, *pose_at(f, stand, seq_range(f, stand)[0]))
     S.rest_stand = V0
     h = np.ptp(V0[:, 2])
-    front = a.frame(16)  # group 0, direction 16: the body facing the sprite camera
+    front_i = init_g * 17 + 16 if init_g * 17 + 16 < len(a.frames) else 16
+    front = a.frame(front_i)  # stand pose, direction 16: the body facing the sprite camera
     mask = front[..., 3] >= 128
-    S.yaw, S.scale, S.t, iou = fit_front(solid_points(V0, mdl.F, h / 60), mask, S.tilt, S.axis, a.box_w, a.box_h, log)
+    S.yaw, S.scale, S.t, iou = fit_front(solid_points(V0, mdl.F, h / 60), mask, S.tilt, S.axis, a.box_w, a.box_h, log, force_yaw=force_yaw)
+    if scale_mul != 1.0:
+        S.scale *= scale_mul
+        log('fit: scale_mul %.2f -> scale %.1f HD px per unit' % (scale_mul, S.scale))
     S.fit_iou = iou
     # the recolour: the model's own colours (unlit) where the sprite camera sees it, against the original's there
     Pw = place(V0, S.yaw, S.scale, S.t)
@@ -364,7 +386,7 @@ def fit_and_colours(S, mdl, f, a, log):
     ox, oy = a.box_w / 2.0 + S.axis, a.box_h / 2.0
     rgb, drawn, team, zb = render(mdl, Pw, S.tilt, 16 * 360.0 / 32, a.box_w, a.box_h, ox, oy, own, lit=False)
     rgba_m, tc_m = reduce(rgb, drawn, team)
-    tc_o = a.frame(16, 'teamcolor')[..., 0] if 'teamcolor' in a.layers else np.zeros(mask.shape, np.uint8)
+    tc_o = a.frame(front_i, 'teamcolor')[..., 0] if 'teamcolor' in a.layers else np.zeros(mask.shape, np.uint8)
     both = mask & (rgba_m[..., 3] > 0) & (tc_o < 64) & (tc_m < 64)
     iou_draw = (mask & (rgba_m[..., 3] > 0)).sum() / max(1, (mask | (rgba_m[..., 3] > 0)).sum())
     log('front view: model drawn over the original, outline IoU %.3f; %d px for the recolour' % (iou_draw, both.sum()))
@@ -412,6 +434,8 @@ def attack_glow(S, mdl, a, groups, log):
     """The original's charge glow per attack group (direction 16: one picture for every direction) and the model
     point that carries it: the front view's surface under the glow's centre in the last attack pose that has one."""
     S.glow = {}
+    if 'emissive' not in a.layers:
+        return
     for g in groups:
         e = a.frame(g * 17 + 16, 'emissive')[..., :3].max(2)
         fr = a.frame(g * 17 + 16)
@@ -471,6 +495,9 @@ if __name__ == '__main__':
     ap.add_argument('--light', default='0.55,0.6', help='ambient,diffuse of the game light (fp_render.h: 0.55,0.6)')
     ap.add_argument('--gold', default='none', help='colour_map gold (GAIN,DARKEN; the Protoss buildings 1.6,6; lit, the Dragoon reads closest without: none)')
     ap.add_argument('--attack-ms', type=float, help="how much of the model's Attack the script's attack poses span (default all)")
+    ap.add_argument('--no-glow', action='store_true', help='do not paste the original emissive blob onto attack frames')
+    ap.add_argument('--yaw', type=float, default=None, help='force model yaw (degrees, e.g. 0 or 180) when front silhouette is symmetric')
+    ap.add_argument('--scale-mul', type=float, default=1.0, help='multiply fitted model scale by this factor')
     ap.add_argument('--groups', help='only these groups, as a preview sheet')
     ap.add_argument('--jobs', type=int, default=6)
     o = ap.parse_args()
@@ -493,27 +520,36 @@ if __name__ == '__main__':
     names = sequences(f)
     log('%s from %s: tilt %.1f, axis %+.1f, eye level at %.0f deg, light %s, gold %s'
         % (name, os.path.basename(o.m3), S.tilt, S.axis, S.elev, o.light, o.gold))
-    fit_and_colours(S, mdl, f, a, log)
     script = script_groups(ex, image)
+    init_g = script['Init'][0][0] if script['Init'][0] else 0
+    fit_and_colours(S, mdl, f, a, log, init_g=init_g, force_yaw=o.yaw, scale_mul=o.scale_mul)
     S.pose_of = {}
-    for scr, seqname in SEQ_OF.items():
+    stand_k = find_seq(names, 'Stand')
+    stand_t0 = seq_range(f, stand_k)[0]
+    for scr, seqname in (('Init', 'Stand'), ('Walking', 'Walk'), ('GndAttkInit', 'Attack'), ('AirAttkInit', 'Attack')):
         groups = script[scr][0]
-        k = names.index(seqname)
+        if not groups:
+            continue
+        k = find_seq(names, seqname)
         t0, t1 = seq_range(f, k)
-        if scr == 'GndAttkInit' and o.attack_ms:
+        if seqname == 'Attack' and o.attack_ms:
             t1 = t0 + o.attack_ms
         for j, g in enumerate(groups):
-            S.pose_of[g] = (k, t0 + (t1 - t0) * j / len(groups))
-        log('%s: groups %s -> %s at %s ms' % (scr, ','.join(map(str, groups)), seqname,
+            if g not in S.pose_of:
+                S.pose_of[g] = (k, t0 + (t1 - t0) * j / max(1, len(groups)))
+        log('%s: groups %s -> %s at %s ms' % (scr, ','.join(map(str, groups)), names[k],
                                                ','.join('%.0f' % S.pose_of[g][1] for g in groups)))
     ngroups = len(a.frames) // 17
     for g in range(ngroups):
         if g not in S.pose_of:
-            S.pose_of[g] = (names.index('Stand'), 0.0)
-            log('group %d is in none of them: Stand at 0 ms' % g)
-    attack_glow(S, mdl, a, script['GndAttkInit'][0], log)
+            S.pose_of[g] = (stand_k, float(stand_t0))
+            log('group %d is in none of them: %s at %.0f ms' % (g, names[stand_k], stand_t0))
+    S.glow = {}
+    if not o.no_glow:
+        attack_glow(S, mdl, a, script['GndAttkInit'][0] or script['AirAttkInit'][0], log)
     walk_groups, walk_ticks, walk_moved = script['Walking']
-    foot_travel(S, f, names.index('Walk'), len(walk_groups), log, walk_moved, walk_ticks)
+    if walk_groups and any(n.startswith('Walk') for n in names):
+        foot_travel(S, f, find_seq(names, 'Walk'), len(walk_groups), log, walk_moved, walk_ticks)
     # the canvas: the original's box with room around it
     S.W, S.H = a.box_w + 2 * PAD, a.box_h + 2 * PAD
     S.ox, S.oy = a.box_w / 2.0 + S.axis + PAD, a.box_h / 2.0 + PAD

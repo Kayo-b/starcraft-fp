@@ -204,15 +204,17 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('original')
     ap.add_argument('eye')
-    ap.add_argument('masks')
+    ap.add_argument('masks', help='unsure masks .npz, or "none" for piece/speck cleanup only')
     ap.add_argument('out')
     ap.add_argument('--visor', action='store_true', help="refill red pixels inside the green visor (the Firebat)")
+    ap.add_argument('--rim-team', action='store_true', help='cap player-colour mask on the outermost outline ring (relief_eye.rim_team)')
     ap.add_argument('--hole', type=int, default=40, help='unsure holes up to this many px are closed')
     ap.add_argument('--no-slivers', action='store_true', help='the piece rule only: no unsure slivers dropped or gaps closed')
     ap.add_argument('--treads', type=int, default=0, help="tread columns ending within this many px of the ground stretched down to it (the Siege Tank: 26)")
     ap.add_argument('--tread-dirs', default='0-3,13-16', help='directions --treads applies to (the tread fronts face the viewer)')
     o = ap.parse_args()
-    orig, e, M = Anim(o.original), Anim(o.eye), np.load(o.masks)
+    orig, e = Anim(o.original), Anim(o.eye)
+    M = None if o.masks == 'none' else np.load(o.masks)
     os.makedirs(o.out, exist_ok=True)
     logf = open(os.path.join(o.out, 'log.txt'), 'w')
     def log(*x):
@@ -231,7 +233,7 @@ if __name__ == '__main__':
         tc = e.frame(i, 'teamcolor', boxed=False)[..., 0] if tcl else np.zeros((h, w), np.uint8)
         key = 'f%d' % i
         if i < ndir:  # directional: unsure slivers and gaps where there is a mask, the piece rule everywhere
-            unsure = M[key] if key in M.files and M[key].shape == (h, w) and not o.no_slivers else np.zeros((h, w), bool)
+            unsure = M[key] if M is not None and key in M.files and M[key].shape == (h, w) and not o.no_slivers else np.zeros((h, w), bool)
             tread_add = np.zeros((h, w), bool)
             d = i % 17
             if o.treads and d in tdirs:  # before the piece rule
@@ -247,6 +249,9 @@ if __name__ == '__main__':
                     unsure = np.pad(unsure, ((0, rgba.shape[0] - h), (0, 0)))
             nomask += not unsure.any()
             rgba, tc, dropped, add = tidy(rgba, tc, unsure, pieces(orig.frame(i, 'diffuse')[..., 3] >= 128), o.hole)
+            if o.rim_team:
+                from relief_eye import rim_team
+                tc = rim_team(tc, rgba[..., 3] >= 128)
             add |= tread_add & ~dropped
             nv = 0
             if o.visor:

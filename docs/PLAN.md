@@ -99,17 +99,32 @@ Status: `todo`, `doing`, `done`.
   Bottleneck: from the edge the hero sees and targets an enemy in the trench below, and from the open ground below one
   standing at the high platform's edge. Line of sight is real: from 12 px eye height a steep look down needs the hero
   at the edge, and an enemy far back from an edge is hidden from below.
-- **M3.6** `todo` Animated unit models: bones and sequences (Stand/Walk/Attack/Death) driven by OpenBW state, heading,
-  per-unit scale, death models; sprites for units without a model. Decide after a play check of M3.5.
-- **M4** `todo` All sprites as the original draws them: `sprites_on_tile_line` (units, bullets, explosions, deaths,
-  doodad sprites), every image of a sprite, shadows as floor decals; flyers at altitude; smoothing and a size clamp up
-  close (also the sprite fill cost: front-to-back without overdraw); buildings anchored on their footprint.
-- **M5** `todo` Doodads standing up: each placed doodad's art rebuilt from its cv5 group and drawn as an upright quad
-  on its footprint; obstacle heights from the art.
-- **M6** `todo` Tileset sweep: golden views for all 8 tilesets, per-tileset water/lava/ice/space void (water and lava
-  by SD palette index 1-13 / 248-254, as Titan Reactor detects them, instead of the cv5 type table), sky per
-  tileset. Accepted when every pixel is written, no face stripes, every cliff is visible from
-  both sides and the budget holds.
+- **M3.6** `done` Animated unit models (`src/fp_m3.h`, `src/fp_models.h`, `src/fp_render.h`): `.m3` skeleton (`BONE`,
+  `IREF`, `SEQS`, `STC_`, `STG_`) and 4-bone linear-blend vertex skinning driven by OpenBW unit state (`Stand`/`Walk`/`Attack`,
+  per-unit deterministic phase), per-unit scale table covering 32 textured SC Evo Complete unit types + heroes, alpha-tested
+  wing membranes (`blend == 1 && alphaTest > 0`, e.g. Mutalisk), average-diffuse fallback colour for batches referencing
+  missing SC2 base-game textures, and baked static poses (`bake_pose`) for `Hatchery` (`Stand`), `Lair` (`Stand B`) and
+  `Hive` (`Stand C`) so all three Zerg town halls draw as properly posed 3D models.
+- **M4** `done` All sprites as the original draws them (`src/fp_render.h`): `sprites_on_tile_line` walked with `TopDown`'s
+  exact fog visibility rules to draw enemy bullets/projectiles, explosions, deaths, remnants, doodad sprites, and unit
+  non-main overlays (additive/emissive effects, warp-in tint, cloak/shimmer); shadow images (`modifier == 10`) projected
+  as floor decals onto the terrain depth buffer; flyers lifted to altitude (`38..63 px`) with ground shadows directly
+  underneath; opaque sprites drawn front-to-back against a per-band sprite depth buffer (`szbuf`) to eliminate overdraw
+  (leaving `zbuf_` pristine for picking), translucent/additive sprites drawn back-to-front over them; close-up size clamp
+  (`2x` screen) and alpha-weighted 2x2 bilinear smoothing when magnified; grounded buildings anchored to footprint floor.
+  Verified by expanded `fp_fogtest` (flyer altitude, shadow decals, close-up clamp, combat extra sprites).
+- **M5** `done` Doodads standing up (`src/fp_terrain.h`, `src/fp_render.h`): placed obstacle doodads detected from
+  row-contiguous `cv5` groups `>= 1024` (excluding ramps, cliffs, liquids and walkable ground decals), rebuilt from their
+  HD megatiles with surrounding ground colour keyed out into cropped upright billboards standing on their footprint, and
+  terrain plinths lowered cleanly beneath them while keeping walkability and obstacle height invariants green across all 8
+  tilesets (`fp_terraintest`).
+- **M6** `done` Tileset sweep (`src/fp_assets.h`, `src/fp_terrain.h`, `src/fp_render.h`, `tools/golden.sh`): water, lava,
+  tar and icy water detected from SD animated palette indices (`1..13` and `248..254`, ignoring placeholder `(35,35,255)`)
+  across all tilesets (non-cliff unwalkable minitiles with `>= 4` animated pixels, clamped strictly below adjacent ramps
+  and cliffs; lava waterfalls inside cliff bands stay draped cliffs); per-tileset sky gradients and matching horizon fog
+  for all 8 tilesets, with world-locked procedural starfields on Space Platform and Twilight; `tools/golden.sh` and
+  `fp_terraintest` expanded and verified green across all 8 tilesets (Badlands, Platform, Installation, Ash World, Jungle,
+  Desert, Ice, Twilight).
 
 ### Phase 2 — base FPS (`fp-feel-*`)
 - **M7** `done` (`fp-feel`, 2026-11-01) Free movement is the `--fps` default (`--fps-order-move` for the order mode,
@@ -157,9 +172,9 @@ change. Done rows are in number order; the `todo` rows follow in the order they 
 | 9.1 | `trigger-ai-scripts` | the 34 trigger utility AI scripts in `aiscript.bin` (`+Vi0`..`+Vi7`, `-Vi0`..`-Vi7`, `Suic`, `SuiR`, `Rscu`, `Enmy`, `Ally`, `MvTe`, `EnBk`, `EnTr`, `ExTr`, `StTg`, `StPt`, `JYDg`, `NuHe`, `HaHe`, `DWHe`, `ReHe`, `ClrC`, `VluA`) plus Nuclear Silo hangar counts and 10 parity maps for 1.16.1; `kProtocol` 14 | `done` |
 | 9.2 | `campaign-ai` | the `aiscript.bin` (and optional `bwscript.bin`) bytecode interpreter (`src/fp_aiscript.h`) for campaign and melee scripts (concurrent threads, town building, worker caps, training, research/upgrades, expansions, defense and attack waves) driving `Director` and `Squads`; `Director` multi-building goals and in-flight plan resource reservation; `kProtocol` 15 | `done` |
 | 9.3 | `campaign-mode` | the original StarCraft & Brood War campaigns in first person (`src/fp_campaign.h`, `--campaign`, `--list-campaigns`, `--install`, `--progress`): direct MPQ map loading from `StarCraft.mpq`/`BroodWar.mpq` and `bwscript.bin` from `BrooDat.mpq`, `OWNR` Rescue Passive + flag `0x800` handling (all 60 non-Installation original maps load and step cleanly; 4 trap/door Installation maps flagged `[skip]`), story/combat/spawned hero + Model A base command and respawn per mission, `Set Next Scenario` progression and **N** to advance; `fp_campaigntest`, `kProtocol` 16 | `done` |
+| 9.4 | `eyelevel-audit-and-expansion` | audit and improvement of all 2D eye-level sprites: rebuilt fragmented Overlord (`main_042`, IoU 0.825) and split Vulture (`main_256`, IoU 0.871) from SC Evo models via `model_anim.py`; cleaned loose fragments, specks and red outline rims on Drone, Hydralisk, Lurker, SCV, Medic and Zealot via `anim_tidy.py --rim-team`; added 15 new eye-level sprites (Ghost, Ultralisk, Mutalisk with full wings, Wraith, High Templar, Reaver, Dropship, Shuttle, Scout, Defiler, Queen, Carrier, Corsair, Arbiter, Valkyrie) — 30/30 eye-level files passing `relief_check.py` with 0 bad frames | `done` |
 
-Phase 1 leftovers (M3.6, M4, M5, M6) stay their own changes, taken when something needs them (M8's hit feedback likely
-needs M4's projectiles). M10 (the wave mode's game loop) was dropped in `fp-feel`.
+All Phase 1 leftovers (M3.6, M4, M5, M6) are now done. M10 (the wave mode's game loop) was dropped in `fp-feel`.
 
 ### Phase 4 — multiplayer (`fp-multiplayer`)
 Asked for 2026-10-25: keep the game at the FPS level plus the RTS commands and production that exist; no full StarCraft
