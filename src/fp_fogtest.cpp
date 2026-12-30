@@ -147,6 +147,40 @@ int main(int argc, char** argv) {
 			if (u->subunit) check(mirrored(te, tw), bwgame::format("and so is its turret, over the back of the hull (centre %+.1f vs %+.1f px)", te.cx, tw.cx));
 			g.fn().kill_unit(u);
 		}
+
+		std::cout << "M4 all sprites: flyers, shadows, bullets, clamp\n";
+		{
+			// 1. Flyer at altitude vs ground unit at the same spot.
+			unit_t* gnd = spawn_near(UnitTypes::Terran_Marine, mine, g.owner(), 140);
+			unit_t* fly = gnd ? g.spawn(UnitTypes::Zerg_Mutalisk, gnd->sprite->position, g.enemy()) : nullptr;
+			if (gnd && fly) {
+				step(2);
+				Camera c; aim(c, gnd->sprite->position.x, gnd->sprite->position.y, 180); c.pitch = 20;
+				Renderer rm(g.st(), g.fn(), assets, W, H); rm.update_units();
+				int gx0, gy0, gx1, gy1, fx0, fy0, fx1, fy1;
+				bool gok = rm.billboard(c, gnd, gx0, gy0, gx1, gy1), fok = rm.billboard(c, fly, fx0, fy0, fx1, fy1);
+				check(gok && fok && fy1 < gy0, bwgame::format("a Mutalisk flies above a Marine at the same spot (flyer y %d..%d, ground y %d..%d)", fy0, fy1, gy0, gy1));
+				// 2. Shadow decals collected and darken the floor beneath units.
+				check(rm.shadow_decals() > 0, bwgame::format("ground shadow decals collected (%d)", rm.shadow_decals()));
+				// 3. Close-up size clamp keeps giant close billboards bounded.
+				Camera close_cam = c; close_cam.x = gnd->sprite->position.x - 5; close_cam.y = gnd->sprite->position.y; close_cam.heading = 0; close_cam.pitch = 0;
+				int cx0, cy0, cx1, cy1; bool cok = rm.billboard(close_cam, gnd, cx0, cy0, cx1, cy1);
+				check(cok && (cx1 - cx0) <= W * 2 + 2 && (cy1 - cy0) <= H * 2 + 2, bwgame::format("close-up size clamp bounds billboard (%dx%d <= %dx%d)", cx1 - cx0, cy1 - cy0, W * 2, H * 2));
+				g.fn().kill_unit(gnd); g.fn().kill_unit(fly);
+			} else { check(false, "flyer/ground spawn for M4 check"); }
+			// 4. Projectiles and impacts from sprites_on_tile_line drawn in first person.
+			unit_t* d1 = spawn_near(UnitTypes::Protoss_Dragoon, mine, g.owner(), 120);
+			unit_t* d2 = d1 ? spawn_near(UnitTypes::Protoss_Dragoon, d1->sprite->position, g.enemy(), 100) : nullptr;
+			int max_extras = 0;
+			if (d1 && d2) {
+				g.fn().issue_order(d1, false, g.fn().get_order_type(Orders::AttackUnit), d2);
+				g.fn().issue_order(d2, false, g.fn().get_order_type(Orders::AttackUnit), d1);
+				Renderer re(g.st(), g.fn(), assets, W, H); re.set_viewer(g.owner());
+				for (int f = 0; f < 60; ++f) { g.step(); re.update_units(); max_extras = std::max(max_extras, re.extra_sprites()); }
+				g.fn().kill_unit(d1); g.fn().kill_unit(d2);
+			}
+			check(max_extras > 0, bwgame::format("combat produces extra sprites (bullets/impacts/overlays) for first person (peak %d)", max_extras));
+		}
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "FOGTEST FAILED" : "FOGTEST PASSED") << "\n";
 	return failures ? 1 : 0;
