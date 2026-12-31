@@ -288,7 +288,7 @@ def group_job(job):
     mdl.alpha = S.alpha
     seq, tm = S.pose_of[g]
     A, I = pose_at(f, seq, tm)
-    Pw = place(skinned(f, A, I), S.yaw, S.scale, S.t)
+    Pw = place(skinned(f, A, I) * S.axis_scale[None, :], S.yaw, S.scale, S.t)
     a = Anim(S.anim)
     glow = S.glow.get(g)
     frames = []
@@ -377,11 +377,11 @@ def parse_seq_spec(names, f, spec):
     return k, t0 + (t1 - t0) * frac
 
 
-def fit_and_colours(S, mdl, f, a, log, init_g=0, force_yaw=None, scale_mul=1.0, fit_seq='Stand@0', tex_rgba=None):
+def fit_and_colours(S, mdl, f, a, log, init_g=0, force_yaw=None, scale_mul=1.0, fit_seq='Stand@0', tex_rgba=None, lit_match=False):
     """The fit on the original's front view (Init group, direction 16) and the recolour learnt there."""
     names = sequences(f)
     fit_k, fit_tm = parse_seq_spec(names, f, fit_seq)
-    V0 = skinned(f, *pose_at(f, fit_k, fit_tm))
+    V0 = skinned(f, *pose_at(f, fit_k, fit_tm)) * S.axis_scale[None, :]
     S.rest_stand = V0
     h = np.ptp(V0[:, 2])
     front_i = init_g * 17 + 16 if init_g * 17 + 16 < len(a.frames) else 16
@@ -411,12 +411,23 @@ def fit_and_colours(S, mdl, f, a, log, init_g=0, force_yaw=None, scale_mul=1.0, 
         log('custom RGBA texture loaded for t0 (%dx%d), glow textures zeroed' % (custom.shape[1], custom.shape[0]))
     else:
         from trellis_compose import colour_map
-        cmap = colour_map(rgba_m[both][:, :3], front[both][:, :3], gold=S.gold)
+        target_front = front[..., :3].astype(np.float64)
+        light_div = 1.0
+        if lit_match:
+            # Divide out the model's lighting factor so rendering S.tex with lit=True matches Remastered brightness
+            white = {t: np.full_like(T, 200) for t, T in mdl.tex.items()}
+            wrgb, wdr, wt, _ = render(mdl, Pw, S.tilt, 16 * 360.0 / 32, a.box_w, a.box_h, ox, oy, white, S.light, lit=True)
+            wrgba, _ = reduce(wrgb, wdr, wt)
+            lmap = np.clip(wrgba[..., 0].astype(np.float64) / 200.0, 0.55, 1.25)
+            target_front = np.clip(target_front / lmap[..., None], 0.0, 255.0)
+            light_div = float(np.median(lmap[both])) if both.any() else 0.80
+            log('lit-match: compensating front lighting (median factor %.2f)' % light_div)
+        cmap = colour_map(rgba_m[both][:, :3], target_front[both].astype(np.uint8), gold=S.gold)
         S.tex = {t: (cmap(T) if t not in glows else T) for t, T in mdl.tex.items()}
         # the team areas: the game tints them by their lightness (fp_render.h), and the original's are light grey (white in
         # its diffuse), the mod's dark: their lightness quantile-mapped onto the original's team areas', as grey
         lum = lambda c: c[..., 0] * 0.3 + c[..., 1] * 0.59 + c[..., 2] * 0.11
-        ref = lum(front[(tc_o > 128) & mask][:, :3].astype(np.float64))
+        ref = np.clip(lum(front[(tc_o > 128) & mask][:, :3].astype(np.float64)) / (light_div if lit_match else 1.0), 0.0, 255.0)
         q = np.linspace(0, 100, 101)
         S.alpha = dict(mdl.alpha)
         for t, al in mdl.alpha.items():
@@ -520,6 +531,8 @@ if __name__ == '__main__':
     ap.add_argument('--fit-seq', default='Stand@0', help='sequence[@frac] used to fit scale and height on the front view')
     ap.add_argument('--tex-rgba', default=None, help='custom RGBA PNG for texture 0 diffuse+teamcolour (skips auto recolour)')
     ap.add_argument('--group-poses', default=None, help='override group poses: G:SEQ@FRAC,G:SEQ@FRAC,...')
+    ap.add_argument('--axis-scale', default='1,1,1', help='per-axis model scale SX,SY,SZ (e.g. 0.88,0.88,1.20 for upright Dragoon)')
+    ap.add_argument('--lit-match', action='store_true', help='compensate lighting during recolour so lit output matches Remastered brightness')
     ap.add_argument('--groups', help='only these groups, as a preview sheet')
     ap.add_argument('--jobs', type=int, default=6)
     o = ap.parse_args()
@@ -536,16 +549,17 @@ if __name__ == '__main__':
     subprocess.run([M3_OBJ, root, o.m3[len(root) + 1:], prefix], check=True, stdout=subprocess.DEVNULL)
     S = Setup()
     S.anim, S.m3, S.prefix, S.tilt, S.axis, S.elev, S.out = o.anim, o.m3, prefix, o.tilt, o.axis, o.elev, o.out
+    S.axis_scale = np.array([float(x) for x in o.axis_scale.split(',')])
     S.light = tuple(map(float, o.light.split(',')))
     S.gold = None if o.gold == 'none' else tuple(map(float, o.gold.split(',')))
     f, mdl = M3(o.m3), Model(prefix)
     names = sequences(f)
-    log('%s from %s: tilt %.1f, axis %+.1f, eye level at %.0f deg, light %s, gold %s'
-        % (name, os.path.basename(o.m3), S.tilt, S.axis, S.elev, o.light, o.gold))
+    log('%s from %s: tilt %.1f, axis %+.1f, eye level at %.0f deg, light %s, gold %s, axis-scale %s'
+        % (name, os.path.basename(o.m3), S.tilt, S.axis, S.elev, o.light, o.gold, o.axis_scale))
     script = script_groups(ex, image)
     init_g = script['Init'][0][0] if script['Init'][0] else 0
     fit_and_colours(S, mdl, f, a, log, init_g=init_g, force_yaw=o.yaw, scale_mul=o.scale_mul,
-                    fit_seq=o.fit_seq, tex_rgba=o.tex_rgba)
+                    fit_seq=o.fit_seq, tex_rgba=o.tex_rgba, lit_match=o.lit_match)
     S.pose_of = {}
     stand_k = find_seq(names, 'Stand')
     stand_t0 = seq_range(f, stand_k)[0]

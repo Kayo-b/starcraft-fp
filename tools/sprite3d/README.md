@@ -592,6 +592,19 @@ sprites, reshaped for the eye-level view, with GazPrash's 2d-to-3d-voxelizer.
     level with `--yaw 180 --fit-seq Work@0` (front IoU 0.659) and poses `0:Work@0,1:Work@0.25,2:Work@0.60` matching
     `iscript.bin` (`Init`/`Walking` → group 0, `GndAttkInit`/`GndAttkRpt`/`AlmostBuilt` → groups 2 & 1). Passes
     `relief_check.py` (0 loose pieces, 0 specks, 0 bad frames) and `turn_check.py` (0 failed groups).
+- **Classic Remastered Dragoon & 15-unit palette/proportion pass (2026-12-31, `eyelevel-versions/v6-classic-rework`)**:
+  - Extended `model_anim.py` with `--axis-scale SX,SY,SZ` and `--lit-match` (dividing out front-view lighting during
+    `colour_map` fitting so SC Evo's dark PBR diffuse maps no longer get double-darkened when rendered with `lit=True`).
+  - Reworked **Dragoon** (`main_122.anim`, 415 frames) using `dragoon_classic_tex.py` (3D-radius UV separation to paint
+    the central egg pod vibrant Remastered crimson while preserving the gleaming gold vertical hatch and burnished
+    Protoss gold legs with zero thigh bleed) + `--axis-scale 0.88,0.88,1.20` for the tall upright StarCraft 1 stance
+    (front IoU 0.697, 0 bad frames).
+  - Upgraded **High Templar** (`main_126.anim`, `classic_unit_tex.py`: gold armor, vibrant crimson wings/hem, glowing
+    cyan psionic chest core) plus 14 additional dark/muddy SC Evo units via `--lit-match` and tuned gold/scale:
+    **Carrier** (`112`), **Shuttle** (`118`), **Arbiter** (`130`), **Scout** (`140`), **Reaver** (`144`), **Corsair**
+    (`929`), **Overlord** (`042`), **Ultralisk** (`050`, `--scale-mul 1.15`), **Defiler** (`013`), **Queen** (`046`),
+    **Wraith** (`243`), **Dropship** (`223`, `--scale-mul 1.35`), **Valkyrie** (`939`), **Ghost** (`228`,
+    `--scale-mul 1.25`). All 30/30 eye-level files pass `relief_check.py` with **0** bad frames.
 
 ## Recommendation
 - **Dragoon: the mod's shape painted by TRELLIS from the sprite** (above) for a solid walker from every side; static
