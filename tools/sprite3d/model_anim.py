@@ -365,11 +365,23 @@ def find_seq(names, want):
     return 0
 
 
-def fit_and_colours(S, mdl, f, a, log, init_g=0, force_yaw=None, scale_mul=1.0):
+def parse_seq_spec(names, f, spec):
+    """Parse 'SeqName' or 'SeqName@FRAC' (FRAC in [0, 1]) into (seq_index, time_ms)."""
+    if '@' in spec:
+        sname, frac = spec.rsplit('@', 1)
+        frac = float(frac)
+    else:
+        sname, frac = spec, 0.0
+    k = find_seq(names, sname)
+    t0, t1 = seq_range(f, k)
+    return k, t0 + (t1 - t0) * frac
+
+
+def fit_and_colours(S, mdl, f, a, log, init_g=0, force_yaw=None, scale_mul=1.0, fit_seq='Stand@0', tex_rgba=None):
     """The fit on the original's front view (Init group, direction 16) and the recolour learnt there."""
     names = sequences(f)
-    stand = find_seq(names, 'Stand')
-    V0 = skinned(f, *pose_at(f, stand, seq_range(f, stand)[0]))
+    fit_k, fit_tm = parse_seq_spec(names, f, fit_seq)
+    V0 = skinned(f, *pose_at(f, fit_k, fit_tm))
     S.rest_stand = V0
     h = np.ptp(V0[:, 2])
     front_i = init_g * 17 + 16 if init_g * 17 + 16 < len(a.frames) else 16
@@ -390,34 +402,41 @@ def fit_and_colours(S, mdl, f, a, log, init_g=0, force_yaw=None, scale_mul=1.0):
     both = mask & (rgba_m[..., 3] > 0) & (tc_o < 64) & (tc_m < 64)
     iou_draw = (mask & (rgba_m[..., 3] > 0)).sum() / max(1, (mask | (rgba_m[..., 3] > 0)).sum())
     log('front view: model drawn over the original, outline IoU %.3f; %d px for the recolour' % (iou_draw, both.sum()))
-    from trellis_compose import colour_map
-    cmap = colour_map(rgba_m[both][:, :3], front[both][:, :3], gold=S.gold)
     glows = set(mdl.fglow) - {-1}
-    S.tex = {t: (cmap(T) if t not in glows else T) for t, T in mdl.tex.items()}
-    # the team areas: the game tints them by their lightness (fp_render.h), and the original's are light grey (white in
-    # its diffuse), the mod's dark: their lightness quantile-mapped onto the original's team areas', as grey
-    lum = lambda c: c[..., 0] * 0.3 + c[..., 1] * 0.59 + c[..., 2] * 0.11
-    ref = lum(front[(tc_o > 128) & mask][:, :3].astype(np.float64))
-    q = np.linspace(0, 100, 101)
-    S.alpha = dict(mdl.alpha)
-    for t, al in mdl.alpha.items():
-        if t in glows or t not in S.tex or len(ref) < 50:
-            continue
-        T = S.tex[t].astype(np.float64)
-        k = 1.0 - al / 255.0
-        team = k > 0.25
-        if team.sum() < 50:
-            continue
-        L = lum(T)
-        g = np.interp(L[team], np.percentile(L[team], q), np.percentile(ref, q))
-        T[team] = g[:, None]
-        S.tex[t] = np.clip(T + 0.5, 0, 255).astype(np.uint8)
-        log('team areas of t%d: %d texels, lightness %.0f -> %.0f (the original\'s team areas)' % (t, team.sum(), np.median(L[team]), np.median(g)))
-        # and their strength: the mod marks them at part strength (half of 1 - alpha), the original at full; scaled
-        # so their median is full, as in the original (in-game, the mod's own models stay as the mod has them)
-        gain = min(4.0, 1.0 / max(np.median(k[team]), 0.25))
-        S.alpha[t] = np.clip(255 - (255.0 - al) * gain + 0.5, 0, 255).astype(np.uint8)
-        log('team strength of t%d: median %.2f, times %.2f' % (t, np.median(k[team]), gain))
+    if tex_rgba is not None:
+        custom = np.array(Image.open(tex_rgba).convert('RGBA'))
+        S.tex = {t: (np.zeros_like(T) if t in glows else (custom[..., :3] if t == 0 else T)) for t, T in mdl.tex.items()}
+        S.alpha = dict(mdl.alpha)
+        S.alpha[0] = custom[..., 3]
+        log('custom RGBA texture loaded for t0 (%dx%d), glow textures zeroed' % (custom.shape[1], custom.shape[0]))
+    else:
+        from trellis_compose import colour_map
+        cmap = colour_map(rgba_m[both][:, :3], front[both][:, :3], gold=S.gold)
+        S.tex = {t: (cmap(T) if t not in glows else T) for t, T in mdl.tex.items()}
+        # the team areas: the game tints them by their lightness (fp_render.h), and the original's are light grey (white in
+        # its diffuse), the mod's dark: their lightness quantile-mapped onto the original's team areas', as grey
+        lum = lambda c: c[..., 0] * 0.3 + c[..., 1] * 0.59 + c[..., 2] * 0.11
+        ref = lum(front[(tc_o > 128) & mask][:, :3].astype(np.float64))
+        q = np.linspace(0, 100, 101)
+        S.alpha = dict(mdl.alpha)
+        for t, al in mdl.alpha.items():
+            if t in glows or t not in S.tex or len(ref) < 50:
+                continue
+            T = S.tex[t].astype(np.float64)
+            k = 1.0 - al / 255.0
+            team = k > 0.25
+            if team.sum() < 50:
+                continue
+            L = lum(T)
+            g = np.interp(L[team], np.percentile(L[team], q), np.percentile(ref, q))
+            T[team] = g[:, None]
+            S.tex[t] = np.clip(T + 0.5, 0, 255).astype(np.uint8)
+            log('team areas of t%d: %d texels, lightness %.0f -> %.0f (the original\'s team areas)' % (t, team.sum(), np.median(L[team]), np.median(g)))
+            # and their strength: the mod marks them at part strength (half of 1 - alpha), the original at full; scaled
+            # so their median is full, as in the original (in-game, the mod's own models stay as the mod has them)
+            gain = min(4.0, 1.0 / max(np.median(k[team]), 0.25))
+            S.alpha[t] = np.clip(255 - (255.0 - al) * gain + 0.5, 0, 255).astype(np.uint8)
+            log('team strength of t%d: median %.2f, times %.2f' % (t, np.median(k[team]), gain))
     mdl.alpha = S.alpha
     S.zb_front, S.ox_f, S.oy_f = zb, ox, oy
     # to look at: the recoloured textures; the front view: original | the model's own colours | recoloured and lit
@@ -498,6 +517,9 @@ if __name__ == '__main__':
     ap.add_argument('--no-glow', action='store_true', help='do not paste the original emissive blob onto attack frames')
     ap.add_argument('--yaw', type=float, default=None, help='force model yaw (degrees, e.g. 0 or 180) when front silhouette is symmetric')
     ap.add_argument('--scale-mul', type=float, default=1.0, help='multiply fitted model scale by this factor')
+    ap.add_argument('--fit-seq', default='Stand@0', help='sequence[@frac] used to fit scale and height on the front view')
+    ap.add_argument('--tex-rgba', default=None, help='custom RGBA PNG for texture 0 diffuse+teamcolour (skips auto recolour)')
+    ap.add_argument('--group-poses', default=None, help='override group poses: G:SEQ@FRAC,G:SEQ@FRAC,...')
     ap.add_argument('--groups', help='only these groups, as a preview sheet')
     ap.add_argument('--jobs', type=int, default=6)
     o = ap.parse_args()
@@ -522,7 +544,8 @@ if __name__ == '__main__':
         % (name, os.path.basename(o.m3), S.tilt, S.axis, S.elev, o.light, o.gold))
     script = script_groups(ex, image)
     init_g = script['Init'][0][0] if script['Init'][0] else 0
-    fit_and_colours(S, mdl, f, a, log, init_g=init_g, force_yaw=o.yaw, scale_mul=o.scale_mul)
+    fit_and_colours(S, mdl, f, a, log, init_g=init_g, force_yaw=o.yaw, scale_mul=o.scale_mul,
+                    fit_seq=o.fit_seq, tex_rgba=o.tex_rgba)
     S.pose_of = {}
     stand_k = find_seq(names, 'Stand')
     stand_t0 = seq_range(f, stand_k)[0]
@@ -544,6 +567,13 @@ if __name__ == '__main__':
         if g not in S.pose_of:
             S.pose_of[g] = (stand_k, float(stand_t0))
             log('group %d is in none of them: %s at %.0f ms' % (g, names[stand_k], stand_t0))
+    if o.group_poses:
+        for item in o.group_poses.split(','):
+            gs, spec = item.split(':', 1)
+            g = int(gs)
+            k, tm = parse_seq_spec(names, f, spec)
+            S.pose_of[g] = (k, float(tm))
+            log('override group %d -> %s at %.0f ms' % (g, names[k], tm))
     S.glow = {}
     if not o.no_glow:
         attack_glow(S, mdl, a, script['GndAttkInit'][0] or script['AirAttkInit'][0], log)

@@ -582,6 +582,16 @@ sprites, reshaped for the eye-level view, with GazPrash's 2d-to-3d-voxelizer.
     **Dropship**, **Shuttle**, **Scout**, **Defiler**, **Queen**, **Carrier**, **Corsair**, **Arbiter**, **Valkyrie**.
   - All 30 eye-level files in `../starcraft-data/eyelevel/` pass `relief_check.py` with **0** bad frames (including
     `--visor` on Firebat).
+- **SCV Classic 3D rework (2026-12-31, `eyelevel-versions/v5-scv-rework`)**:
+  - Replaced the old steep-49° voxel + SD-repainted SCV (`main_247.anim`, which had distorted AI-hallucinated shapes
+    and forward-tilted legs) using SC Evo Complete's `SCVSCBW_KMC.m3` (Blizzard's BlizzCon 2018 Classic Brood War SCV
+    mesh) paired with a deterministic Remastered Terran texture remap (`scv_classic_tex.py`, converting KMC gold/hazard
+    paint to cool blue-steel plating, moving team colour off the shins/upper arms onto shaded lower forearm cuffs, and
+    preserving emissive work lights and yellow-rimmed charcoal twin thrusters).
+  - Extended `model_anim.py` with `--tex-rgba`, `--fit-seq`, and `--group-poses`; built `main_247.anim` at `0°` eye
+    level with `--yaw 180 --fit-seq Work@0` (front IoU 0.659) and poses `0:Work@0,1:Work@0.25,2:Work@0.60` matching
+    `iscript.bin` (`Init`/`Walking` → group 0, `GndAttkInit`/`GndAttkRpt`/`AlmostBuilt` → groups 2 & 1). Passes
+    `relief_check.py` (0 loose pieces, 0 specks, 0 bad frames) and `turn_check.py` (0 failed groups).
 
 ## Recommendation
 - **Dragoon: the mod's shape painted by TRELLIS from the sprite** (above) for a solid walker from every side; static
