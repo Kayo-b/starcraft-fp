@@ -1,11 +1,9 @@
-"""Fill the hollow under-chassis gap between the front/rear treads of the eye-level Siege Tank hull
-(main_250.anim) with a shaded bolted Terran steel lower glacis & recessed axle block.
-
-Because main_250.anim was voxel-carved from a 36° top-down sprite that cannot see underneath the
-protruding front/rear nose plates between the left and right tread pods, the eye-level hull had a
-see-through transparent arch right between the treads. This script deterministically fills enclosed
-lower-chassis cavities across all 51 frames down to realistic tank ground clearance (~8% of hull
-height) using steel tones sampled directly from the tank's own hull above each column.
+"""Repair the eye-level Siege Tank hull (main_250.anim) on all 51 frames:
+1. Extend cut-off far-side tread pods on 3/4 angles (e.g. d12/d11 front-right, d5/d4 rear-left)
+   cleanly down to the ground baseline by continuing each column's own dark steel tread texture with
+   a rounded lower track corner and progressive ground-contact shadow.
+2. Fill the enclosed hollow under-chassis gap between the front and rear treads with a shaded
+   bolted Terran steel lower glacis plate, preserving realistic ~8% low ground clearance.
 
     tank_glacis_fix.py ORIG_250.anim EYELEVEL_IN_250.anim OUT_250.anim
 """
@@ -22,10 +20,95 @@ from anim import Anim
 from eyelevel_anim import write_placed
 
 
-def fill_tank_hull_gaps(rgba, tc):
+def extend_cutoff_treads(rgba, tc):
+    """Continue far-side tread pods that were sliced above the ground plane on 3/4 angles cleanly
+    down to the tank's ground line with a rounded outer track corner and contact shadow."""
     out_r = rgba.copy()
     out_tc = tc.copy()
     on = rgba[..., 3] >= 128
+    H, W = on.shape
+    ys_all, xs_all = np.nonzero(on)
+    if len(ys_all) == 0:
+        return out_r, out_tc
+    y_top_all, y_bot = int(ys_all.min()), int(ys_all.max())
+    x_min, x_max = int(xs_all.min()), int(xs_all.max())
+
+    # Compute column-wise bottom y_b[x]
+    yb = np.full(W, -1, dtype=np.int32)
+    for x in range(x_min, x_max + 1):
+        ys = np.nonzero(on[:, x])[0]
+        if len(ys):
+            yb[x] = int(ys.max())
+
+    # Find the leftmost and rightmost columns that already reach near ground (within 4 px of y_bot)
+    grounded = np.nonzero(yb >= y_bot - 4)[0]
+    if len(grounded) == 0:
+        return out_r, out_tc
+    g_left, g_right = int(grounded.min()), int(grounded.max())
+
+    # Extend outer far-side tread overhang regions ONLY when a substantial wing of the hull (>14 px wide)
+    # sits outside [g_left, g_right] and is cut off 6..26 px above y_bot (the exact 3/4 far-tread slice!)
+    for side, x_range in (('left', range(x_min, g_left)), ('right', range(g_right + 1, x_max + 1))):
+        xs = [x for x in x_range if yb[x] >= 0 and (y_bot - 26) <= yb[x] <= (y_bot - 5)]
+        if len(xs) < 14:
+            continue
+        x_lo, x_hi = min(xs), max(xs)
+        span_w = max(1, x_hi - x_lo)
+        # Keep the far tread grounded cleanly (only 2-3 px higher than the near tread for subtle depth,
+        # tapering gently up by ~10 px over the outermost 18 px to form a realistic rounded caterpillar track!)
+        for x in xs:
+            cur_yb = int(yb[x])
+            # Distance from the outer tip of the tank tread
+            d_outer = (x - x_lo) if side == 'left' else (x_hi - x)
+            # Rounded front/rear track bevel on the outermost 16 px of the tread pod
+            if d_outer < 16:
+                u = (16 - d_outer) / 16.0
+                round_lift = int(round(13.0 * (u * u)))
+            else:
+                round_lift = 0
+            # Subtle 3 px perspective depth offset on the far pod so it still reads in 3D, never floating!
+            target_yb = min(y_bot - 2, (y_bot - 3) - round_lift)
+            if target_yb <= cur_yb:
+                continue
+            ext = target_yb - cur_yb
+            # Sample the existing tread texture directly above cur_yb (rows [cur_yb - 16 .. cur_yb])
+            # avoiding bright red vents or top light-grey fenders by clamping to dark metallic tread tones
+            src_h = min(14, max(4, cur_yb - y_top_all - 18))
+            src_ys = np.arange(cur_yb - src_h + 1, cur_yb + 1)
+            src_ok = on[src_ys, x] & (tc[src_ys, x] < 64)
+            if not src_ok.any():
+                continue
+            strip = rgba[src_ys[src_ok], x, :3].astype(np.float64)
+            # Darken any light-grey fender pixels that leaked into the bottom strip so only dark metallic tread extends
+            lum = 0.3 * strip[:, 0] + 0.59 * strip[:, 1] + 0.11 * strip[:, 2]
+            cap = np.minimum(1.0, 95.0 / np.maximum(lum, 1.0))
+            strip = strip * cap[:, None]
+            # Mirror-tile the tread strip smoothly downward with progressive ground-contact shading
+            n_s = len(strip)
+            for dy in range(1, ext + 1):
+                y = cur_yb + dy
+                # Ping-pong index into tread strip to continue horizontal grouser/track-link ribs cleanly
+                idx = (n_s - 1 - ((dy - 1) % n_s)) if (((dy - 1) // n_s) % 2 == 0) else ((dy - 1) % n_s)
+                t = dy / max(1.0, float(ext))
+                # Slight darkening toward ground contact + grouser rib modulation every 4 px
+                rib = 0.88 if (dy % 4 == 0) else (1.05 if (dy % 4 == 2) else 0.97)
+                sh = (0.94 - 0.32 * t) * rib
+                col = np.clip(strip[idx] * sh, 16.0, 145.0)
+                out_r[y, x, :3] = col.astype(np.uint8)
+                out_r[y, x, 3] = 255
+                out_tc[y, x] = 0
+
+    # Mild horizontal+vertical smoothing strictly on newly added tread pixels to blend seam smoothly
+    added = (out_r[..., 3] >= 128) & (~on)
+    if added.any():
+        sm = cv2.GaussianBlur(out_r[..., :3], (3, 3), 0.65)
+        out_r[added, :3] = sm[added]
+    return out_r, out_tc
+
+
+def fill_tank_hull_gaps(rgba, tc):
+    out_r, out_tc = extend_cutoff_treads(rgba, tc)
+    on = out_r[..., 3] >= 128
     H, W = on.shape
     ys_all, _ = np.nonzero(on)
     if len(ys_all) == 0:
@@ -51,8 +134,8 @@ def fill_tank_hull_gaps(rgba, tc):
         y0, y1 = int(col_ys.min()), int(col_ys.max())
         span = max(1, y1 - y0 + 1)
         src_y0 = max(0, y0 - 8)
-        src_cols = rgba[src_y0:y0, x, :3]
-        src_on = on[src_y0:y0, x] & (tc[src_y0:y0, x] < 64)
+        src_cols = out_r[src_y0:y0, x, :3]
+        src_on = on[src_y0:y0, x] & (out_tc[src_y0:y0, x] < 64)
         if src_on.any():
             base = np.median(src_cols[src_on], axis=0).astype(np.float64)
         else:
@@ -63,10 +146,6 @@ def fill_tank_hull_gaps(rgba, tc):
 
         for y in col_ys:
             t = (y - y0) / max(1.0, float(span))
-            # Bolted angled Terran lower glacis lighting profile:
-            # - Top overhang shadow right under the nose lip (0.58 -> 0.88)
-            # - Sloped armored lower glacis plate (0.88 -> 0.72) with crisp horizontal weld seam at t=0.48
-            # - Dark recessed lower skid/belly bevel near ground clearance (0.72 -> 0.44)
             if t < 0.18:
                 sh = 0.54 + 0.36 * (t / 0.18)
             elif t < 0.78:
@@ -95,7 +174,7 @@ def fill_tank_hull_gaps(rgba, tc):
                 elif rel_x < 0.20 and 0.20 < t < 0.74:
                     sh *= 1.09
                 elif abs(rel_x - 0.16) < 0.03 and (abs(t - 0.30) < 0.05 or abs(t - 0.64) < 0.05):
-                    sh *= 0.76  # recessed armor bolts
+                    sh *= 0.76
 
             col = np.clip(base * sh * ao_side, 22.0, 225.0)
             out_r[y, x, :3] = col.astype(np.uint8)
