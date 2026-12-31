@@ -281,6 +281,37 @@ class Setup:
     pass
 
 
+def find_under_verts(V0, F, zmax, rmax):
+    """Identify welded mesh components in rest Stand pose lying below zmax and inside radius rmax."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+    keys = np.round(V0 * 1000.0).astype(np.int64)
+    _, inv = np.unique(keys, axis=0, return_inverse=True)
+    n_u = int(inv.max()) + 1
+    F_u = inv[F]
+    rows = np.concatenate([F_u[:, 0], F_u[:, 1], F_u[:, 2], F_u[:, 1], F_u[:, 2], F_u[:, 0]])
+    cols = np.concatenate([F_u[:, 1], F_u[:, 2], F_u[:, 0], F_u[:, 0], F_u[:, 1], F_u[:, 2]])
+    n_cc, labels = connected_components(csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n_u, n_u)), directed=False)
+    v_cc = labels[inv]
+    mask = np.zeros(len(V0), dtype=bool)
+    for cid in range(n_cc):
+        m = v_cc == cid
+        pts = V0[m]
+        if pts[:, 2].max() < zmax and np.hypot(pts[:, 0], pts[:, 1]).max() < rmax:
+            mask |= m
+    return mask
+
+
+def apply_mesh_adjust(V, S):
+    """Apply optional underside-component shrink/lift and per-axis scaling to posed vertices."""
+    if S.under_mask is not None and S.under_mask.any():
+        V = V.copy()
+        pz, sc, lift = S.under_params
+        piv = np.array([0.0, 0.0, pz])
+        V[S.under_mask] = piv + (V[S.under_mask] - piv) * sc + np.array([0.0, 0.0, lift])
+    return V * S.axis_scale[None, :]
+
+
 def group_job(job):
     S, g = job
     f = M3(S.m3)
@@ -288,7 +319,7 @@ def group_job(job):
     mdl.alpha = S.alpha
     seq, tm = S.pose_of[g]
     A, I = pose_at(f, seq, tm)
-    Pw = place(skinned(f, A, I) * S.axis_scale[None, :], S.yaw, S.scale, S.t)
+    Pw = place(apply_mesh_adjust(skinned(f, A, I), S), S.yaw, S.scale, S.t)
     a = Anim(S.anim)
     glow = S.glow.get(g)
     frames = []
@@ -381,7 +412,17 @@ def fit_and_colours(S, mdl, f, a, log, init_g=0, force_yaw=None, scale_mul=1.0, 
     """The fit on the original's front view (Init group, direction 16) and the recolour learnt there."""
     names = sequences(f)
     fit_k, fit_tm = parse_seq_spec(names, f, fit_seq)
-    V0 = skinned(f, *pose_at(f, fit_k, fit_tm)) * S.axis_scale[None, :]
+    V_raw = skinned(f, *pose_at(f, fit_k, fit_tm))
+    if S.shrink_under is not None:
+        zmax, rmax, pz, sc, lift = S.shrink_under
+        S.under_mask = find_under_verts(V_raw, mdl.F, zmax, rmax)
+        S.under_params = (pz, sc, lift)
+        log('shrink-under: %d/%d verts (z<%.2f, r<%.2f) scaled %.2f around z=%.2f lift %+.2f'
+            % (int(S.under_mask.sum()), len(V_raw), zmax, rmax, sc, pz, lift))
+    else:
+        S.under_mask = None
+        S.under_params = None
+    V0 = apply_mesh_adjust(V_raw, S)
     S.rest_stand = V0
     h = np.ptp(V0[:, 2])
     front_i = init_g * 17 + 16 if init_g * 17 + 16 < len(a.frames) else 16
@@ -531,7 +572,8 @@ if __name__ == '__main__':
     ap.add_argument('--fit-seq', default='Stand@0', help='sequence[@frac] used to fit scale and height on the front view')
     ap.add_argument('--tex-rgba', default=None, help='custom RGBA PNG for texture 0 diffuse+teamcolour (skips auto recolour)')
     ap.add_argument('--group-poses', default=None, help='override group poses: G:SEQ@FRAC,G:SEQ@FRAC,...')
-    ap.add_argument('--axis-scale', default='1,1,1', help='per-axis model scale SX,SY,SZ (e.g. 0.88,0.88,1.20 for upright Dragoon)')
+    ap.add_argument('--axis-scale', default='1,1,1', help='per-axis model scale SX,SY,SZ (e.g. 0.90,0.90,1.18 for upright Dragoon)')
+    ap.add_argument('--shrink-under', default=None, help='shrink & tuck underside components: ZMAX,RMAX,PIVOT_Z,SCALE,LIFT')
     ap.add_argument('--lit-match', action='store_true', help='compensate lighting during recolour so lit output matches Remastered brightness')
     ap.add_argument('--groups', help='only these groups, as a preview sheet')
     ap.add_argument('--jobs', type=int, default=6)
@@ -550,6 +592,7 @@ if __name__ == '__main__':
     S = Setup()
     S.anim, S.m3, S.prefix, S.tilt, S.axis, S.elev, S.out = o.anim, o.m3, prefix, o.tilt, o.axis, o.elev, o.out
     S.axis_scale = np.array([float(x) for x in o.axis_scale.split(',')])
+    S.shrink_under = tuple(float(x) for x in o.shrink_under.split(',')) if o.shrink_under else None
     S.light = tuple(map(float, o.light.split(',')))
     S.gold = None if o.gold == 'none' else tuple(map(float, o.gold.split(',')))
     f, mdl = M3(o.m3), Model(prefix)
