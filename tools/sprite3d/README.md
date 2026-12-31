@@ -611,8 +611,8 @@ sprites, reshaped for the eye-level view, with GazPrash's 2d-to-3d-voxelizer.
     ground clearance (~8% hull height; 0 bad frames).
   - Added `--shrink-under ZMAX,RMAX,PIVOT_Z,SCALE,LIFT` to `model_anim.py` and rebuilt the Dragoon (`main_122.anim`,
     415 frames) in its original weathered `model_anim.py` style (`--light 0.55,0.6 --gold none`) with the 10 underside
-    weapon components shrunk to `52%` and tucked up under the chassis (`--shrink-under 0.40,0.78,0.42,0.52,0.04`),
-    restoring clean open ground clearance beneath the hull (front IoU 0.690, 0 bad frames).
+    weapon components shrunk to `62%` and tucked up under the chassis (`--shrink-under 0.40,0.78,0.42,0.62,0.03`),
+    restoring clean open ground clearance beneath the hull (front IoU 0.693, 0 bad frames).
 
 ## Recommendation
 - **Dragoon: the mod's shape painted by TRELLIS from the sprite** (above) for a solid walker from every side; static
