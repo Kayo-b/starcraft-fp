@@ -605,6 +605,14 @@ sprites, reshaped for the eye-level view, with GazPrash's 2d-to-3d-voxelizer.
     (`929`), **Overlord** (`042`), **Ultralisk** (`050`, `--scale-mul 1.15`), **Defiler** (`013`), **Queen** (`046`),
     **Wraith** (`243`), **Dropship** (`223`, `--scale-mul 1.35`), **Valkyrie** (`939`), **Ghost** (`228`,
     `--scale-mul 1.25`). All 30/30 eye-level files pass `relief_check.py` with **0** bad frames.
+- **Siege Tank front glacis & Dragoon underside weapon clearance (2026-12-31, `eyelevel-versions/v7-tank-dragoon-fix`)**:
+  - Added `tank_glacis_fix.py` to fill the enclosed hollow under-chassis gap between the Siege Tank's front and rear
+    treads (`main_250.anim`, all 51 frames) with a shaded bolted Terran steel lower glacis plate while preserving low
+    ground clearance (~8% hull height; 0 bad frames).
+  - Added `--shrink-under ZMAX,RMAX,PIVOT_Z,SCALE,LIFT` to `model_anim.py` and rebuilt the Dragoon (`main_122.anim`,
+    415 frames) in its original weathered `model_anim.py` style (`--light 0.55,0.6 --gold none`) with the 10 underside
+    weapon components shrunk to `52%` and tucked up under the chassis (`--shrink-under 0.40,0.78,0.42,0.52,0.04`),
+    restoring clean open ground clearance beneath the hull (front IoU 0.690, 0 bad frames).
 
 ## Recommendation
 - **Dragoon: the mod's shape painted by TRELLIS from the sprite** (above) for a solid walker from every side; static
