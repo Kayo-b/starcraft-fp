@@ -81,25 +81,171 @@ struct Scenario {
 		return out;
 	}
 	// Map size in pixels (DIM: width and height in tiles).
-	std::pair<int, int> size_px() { auto* d = find("DIM "); if (!d || d->size() < 4) throw std::runtime_error("scenario has no DIM section"); return {((*d)[0] | (*d)[1] << 8) * 32, ((*d)[2] | (*d)[3] << 8) * 32}; }
+	std::pair<int, int> size_px() const { auto* d = find("DIM "); if (!d || d->size() < 4) throw std::runtime_error("scenario has no DIM section"); return {((*d)[0] | (*d)[1] << 8) * 32, ((*d)[2] | (*d)[3] << 8) * 32}; }
+	std::pair<int, int> size_tiles() const { auto p = size_px(); return {p.first / 32, p.second / 32}; }
+	int tileset() const { auto* d = find("ERA "); if (!d || d->size() < 2) return 0; return (d->at(0) | (d->at(1) << 8)) & 7; }
+	const std::vector<uint8_t>* find(const std::string& name) const { for (auto it = sections.rbegin(); it != sections.rend(); ++it) if (it->first == name) return &it->second; return nullptr; }
+
+	// Decode STR section (1-based string ids -> 0-based vector).
+	std::vector<std::string> read_strings() const {
+		std::vector<std::string> out;
+		const auto* d = find("STR "); if (!d || d->size() < 2) return out;
+		size_t n = (*d)[0] | ((*d)[1] << 8);
+		out.resize(n);
+		for (size_t i = 0; i < n && 2 + (i + 1) * 2 <= d->size(); ++i) {
+			size_t off = (*d)[2 + i * 2] | ((*d)[3 + i * 2] << 8);
+			if (off >= d->size()) continue;
+			size_t end = off; while (end < d->size() && (*d)[end] != 0) ++end;
+			out[i].assign((const char*)d->data() + off, end - off);
+		}
+		return out;
+	}
+	// Read MTXM tile matrix (W*H u16 values).
+	std::vector<uint16_t> read_mtxm() const {
+		auto [tw, th] = size_tiles();
+		std::vector<uint16_t> out((size_t)tw * th, 0);
+		const auto* d = find("MTXM"); if (!d) return out;
+		size_t n = std::min(out.size(), d->size() / 2);
+		for (size_t i = 0; i < n; ++i) out[i] = (uint16_t)((*d)[i * 2] | ((*d)[i * 2 + 1] << 8));
+		return out;
+	}
+	void set_mtxm(const std::vector<uint16_t>& tiles) {
+		std::vector<uint8_t> raw(tiles.size() * 2);
+		for (size_t i = 0; i < tiles.size(); ++i) { raw[i * 2] = (uint8_t)(tiles[i] & 0xff); raw[i * 2 + 1] = (uint8_t)(tiles[i] >> 8); }
+		set("MTXM", raw);
+		set("TILE", raw);
+	}
+
+	// Build a standalone Brood War (v205) blank scenario filled with `fill_tile` on tileset `ts` (0..7).
+	static Scenario make_blank(int ts, int tw, int th, uint16_t fill_tile) {
+		Scenario sc;
+		auto u16v = [](std::initializer_list<uint16_t> vals) {
+			std::vector<uint8_t> v; for (uint16_t x : vals) { v.push_back((uint8_t)(x & 0xff)); v.push_back((uint8_t)(x >> 8)); } return v; };
+		sc.set("TYPE", {'R', 'A', 'W', 'B'});
+		sc.set("VER ", u16v({205}));
+		sc.set("VCOD", std::vector<uint8_t>(1040, 0));
+		sc.set("DIM ", u16v({(uint16_t)tw, (uint16_t)th}));
+		sc.set("ERA ", u16v({(uint16_t)(ts & 7)}));
+		std::vector<uint8_t> ownr(12, kInactive), side(12, kRaceInactive);
+		ownr[0] = kHuman; side[0] = kTerran;
+		ownr[7] = kComputer; side[7] = kZerg;
+		for (int i = 8; i < 12; ++i) { ownr[i] = kNeutral; side[i] = 4; }
+		sc.set("OWNR", ownr); sc.set("IOWN", ownr); sc.set("SIDE", side);
+		sc.set("FORC", std::vector<uint8_t>(20, 0));
+		std::vector<uint16_t> mtxm((size_t)tw * th, fill_tile);
+		sc.set_mtxm(mtxm);
+		sc.set("THG2", {});
+		sc.set("MASK", std::vector<uint8_t>((size_t)tw * th, 0xff));
+		// Default unit/upgrade/tech tables (all uses_default_settings = 1, all units/upgrades/techs enabled)
+		std::vector<uint8_t> unix_(4168, 0); std::fill(unix_.begin(), unix_.begin() + 228, 1); sc.set("UNIx", unix_);
+		std::vector<uint8_t> upgx(794, 0); std::fill(upgx.begin(), upgx.begin() + 61, 1); sc.set("UPGx", upgx);
+		std::vector<uint8_t> tecx(396, 0); std::fill(tecx.begin(), tecx.begin() + 44, 1); sc.set("TECx", tecx);
+		sc.set("PUNI", std::vector<uint8_t>(5700, 1));
+		std::vector<uint8_t> pupx(2318, 0);
+		std::fill(pupx.begin(), pupx.begin() + 12 * 61, 3);
+		std::fill(pupx.begin() + 24 * 61, pupx.begin() + 25 * 61, 3);
+		std::fill(pupx.begin() + 26 * 61, pupx.end(), 1);
+		sc.set("PUPx", pupx);
+		std::vector<uint8_t> ptex(1672, 0);
+		std::fill(ptex.begin(), ptex.begin() + 12 * 44, 1);
+		std::fill(ptex.begin() + 24 * 44, ptex.begin() + 25 * 44, 1);
+		std::fill(ptex.begin() + 26 * 44, ptex.end(), 1);
+		sc.set("PTEx", ptex);
+		sc.set("UPRP", std::vector<uint8_t>(64 * 20, 0));
+		sc.set("COLR", {0, 1, 2, 3, 4, 5, 6, 7});
+		sc.set("UNIT", {});
+		sc.set("MRGN", std::vector<uint8_t>(255 * 20, 0));
+		sc.set("TRIG", {});
+		sc.set("SPRP", std::vector<uint8_t>(4, 0));
+		sc.set("STR ", {0, 4, 0, 0}); // rewritten cleanly by MissionMap::write_into
+		return sc;
+	}
 };
 
 // A mission map described in code: players, forces, locations, strings, units and triggers, written over a base scenario.
 struct MissionMap {
 	struct Player { int controller = kInactive, race = kRaceInactive, force = 0; };
+	struct Force { std::string name; int flags = 0; };
 	struct Location { std::string name; int x0, y0, x1, y1; int elevation = 0; };
-	struct Unit { int type, x, y, owner; int hp = 100; };
+	struct Unit { int type, x, y, owner; int hp = 100, shields = 100, energy = 100, resources = 0, flags = 0; };
 	struct Condition { int type, location = 0, group = 0, count = 0, unit = 0, cmp = 0, extra = 0, flags = 0; };
 	struct Action { int type, location = 0, string = 0, wav = 0, time = 0, group = 0, group2 = 0, extra = 0, num = 0, flags = 0; };
 	struct Trigger { std::vector<Condition> conditions; std::vector<Action> actions; std::array<bool, 28> players{}; };
 
 	std::string name = "fp mission", description = "";
 	std::array<Player, 12> players{};
+	std::array<Force, 4> forces{{{"Force 1", 0}, {"Force 2", 0}, {"Force 3", 0}, {"Force 4", 0}}};
 	std::vector<Location> locations; // locations 1..63; 64 is "Anywhere", added on write
 	std::vector<std::string> strings; // string ids are 1-based
 	std::vector<Unit> units;
 	std::vector<Trigger> triggers;
 	std::vector<std::pair<int, int>> researched; // (player, tech id): researched from the start (PTEC / PTEx of the base map)
+
+	static MissionMap from_scenario(const Scenario& sc) {
+		MissionMap m;
+		auto rd16 = [](const std::vector<uint8_t>& v, size_t o) -> uint16_t { return o + 2 <= v.size() ? (uint16_t)(v[o] | (v[o + 1] << 8)) : 0; };
+		auto rd32 = [](const std::vector<uint8_t>& v, size_t o) -> uint32_t {
+			return o + 4 <= v.size() ? (uint32_t)(v[o] | (v[o + 1] << 8) | (v[o + 2] << 16) | ((uint32_t)v[o + 3] << 24)) : 0; };
+		m.strings = sc.read_strings();
+		auto get_str = [&](int id) -> std::string { return id >= 1 && id <= (int)m.strings.size() ? m.strings[(size_t)id - 1] : std::string(); };
+		if (auto* d = sc.find("SPRP"); d && d->size() >= 4) { m.name = get_str(rd16(*d, 0)); m.description = get_str(rd16(*d, 2)); }
+		if (auto* d = sc.find("OWNR")) for (size_t i = 0; i < 12 && i < d->size(); ++i) m.players[i].controller = (*d)[i];
+		if (auto* d = sc.find("SIDE")) for (size_t i = 0; i < 12 && i < d->size(); ++i) m.players[i].race = (*d)[i];
+		if (auto* d = sc.find("FORC"); d && d->size() >= 20) {
+			for (size_t i = 0; i < 8; ++i) m.players[i].force = (*d)[i];
+			for (size_t f = 0; f < 4; ++f) { m.forces[f].name = get_str(rd16(*d, 8 + f * 2)); if (m.forces[f].name.empty()) m.forces[f].name = "Force " + std::to_string(f + 1); m.forces[f].flags = (*d)[16 + f]; }
+		}
+		if (auto* d = sc.find("MRGN")) {
+			size_t n = d->size() / 20;
+			// Preserve indices 1..N (skipping trailing empty slots, keeping 64 "Anywhere" out of user list if it's slot 64)
+			size_t last_used = 0;
+			for (size_t i = 0; i < n && i < 255; ++i) {
+				if (i == 63) continue; // slot 64 is Anywhere
+				size_t o = i * 20;
+				int x0 = (int)rd32(*d, o), y0 = (int)rd32(*d, o + 4), x1 = (int)rd32(*d, o + 8), y1 = (int)rd32(*d, o + 12);
+				int sid = rd16(*d, o + 16), el = rd16(*d, o + 18);
+				if (x0 || y0 || x1 || y1 || sid || el) last_used = i + 1;
+			}
+			m.locations.resize(std::min<size_t>(last_used, 63));
+			for (size_t i = 0; i < m.locations.size(); ++i) {
+				size_t o = i * 20;
+				m.locations[i] = {get_str(rd16(*d, o + 16)), (int)rd32(*d, o), (int)rd32(*d, o + 4), (int)rd32(*d, o + 8), (int)rd32(*d, o + 12), rd16(*d, o + 18)};
+			}
+		}
+		if (auto* d = sc.find("UNIT")) {
+			for (size_t o = 0; o + 36 <= d->size(); o += 36) {
+				Unit u{}; u.x = rd16(*d, o + 4); u.y = rd16(*d, o + 6); u.type = rd16(*d, o + 8);
+				u.owner = (*d)[o + 16]; u.hp = (*d)[o + 17]; u.shields = (*d)[o + 18]; u.energy = (*d)[o + 19];
+				u.resources = (int)rd32(*d, o + 20); u.flags = rd16(*d, o + 26);
+				m.units.push_back(u);
+			}
+		}
+		if (auto* d = sc.find("TRIG")) {
+			for (size_t base = 0; base + 2400 <= d->size(); base += 2400) {
+				Trigger T;
+				for (size_t c = 0; c < 16; ++c) {
+					size_t o = base + c * 20; int type = (*d)[o + 15]; if (!type) break;
+					T.conditions.push_back({type, (int)rd32(*d, o), (int)rd32(*d, o + 4), (int)rd32(*d, o + 8), rd16(*d, o + 12), (*d)[o + 14], (*d)[o + 16], (*d)[o + 17]});
+				}
+				for (size_t a = 0; a < 64; ++a) {
+					size_t o = base + 320 + a * 32; int type = (*d)[o + 26]; if (!type) break;
+					T.actions.push_back({type, (int)rd32(*d, o), (int)rd32(*d, o + 4), (int)rd32(*d, o + 8), (int)rd32(*d, o + 12), (int)rd32(*d, o + 16), (int)rd32(*d, o + 20), rd16(*d, o + 24), (*d)[o + 27], (*d)[o + 28]});
+				}
+				for (size_t p = 0; p < 28; ++p) T.players[p] = (*d)[base + 2372 + p] != 0;
+				m.triggers.push_back(std::move(T));
+			}
+		}
+		for (auto [tname, n] : {std::pair<const char*, int>{"PTEx", 44}, {"PTEC", 24}}) {
+			const auto* t = sc.find(tname); if (!t || t->size() < (size_t)(12 * n * 3 + 2 * n)) continue;
+			for (int p = 0; p < 12; ++p) for (int tech = 0; tech < n; ++tech) {
+				bool ug = (*t)[(size_t)(24 * n + 2 * n + p * n + tech)] != 0;
+				bool res = ug ? ((*t)[(size_t)(24 * n + n + tech)] != 0) : ((*t)[(size_t)(12 * n + p * n + tech)] != 0);
+				if (res) m.researched.push_back({p, tech});
+			}
+			break;
+		}
+		return m;
+	}
 
 	int str(const std::string& s) { for (size_t i = 0; i < strings.size(); ++i) if (strings[i] == s) return (int)i + 1; strings.push_back(s); return (int)strings.size(); }
 	// A location by name (1-based id), added if new.
@@ -115,7 +261,10 @@ struct MissionMap {
 		sc.set("OWNR", ownr); sc.set("IOWN", ownr); sc.set("SIDE", side);
 		std::vector<uint8_t> forc(20, 0);
 		for (int i = 0; i < 8; ++i) forc[i] = (uint8_t)players[i].force;
-		for (int f = 0; f < 4; ++f) { int s = str("Force " + std::to_string(f + 1)); forc[8 + f * 2] = (uint8_t)s; forc[9 + f * 2] = (uint8_t)(s >> 8); forc[16 + f] = 0; }
+		for (int f = 0; f < 4; ++f) {
+			std::string fn = forces[f].name.empty() ? ("Force " + std::to_string(f + 1)) : forces[f].name;
+			int s = str(fn); forc[8 + f * 2] = (uint8_t)s; forc[9 + f * 2] = (uint8_t)(s >> 8); forc[16 + f] = (uint8_t)forces[f].flags;
+		}
 		sc.set("FORC", forc);
 		std::vector<uint8_t> mrgn(64 * 20, 0);
 		auto put32 = [](std::vector<uint8_t>& v, size_t at, uint32_t x) { for (int b = 0; b < 4; ++b) v[at + b] = (uint8_t)(x >> (8 * b)); };
@@ -127,7 +276,8 @@ struct MissionMap {
 		std::vector<uint8_t> unit(units.size() * 36, 0);
 		for (size_t i = 0; i < units.size(); ++i) { auto& u = units[i]; size_t o = i * 36;
 			put32(unit, o, (uint32_t)(i + 1)); put16(unit, o + 4, u.x); put16(unit, o + 6, u.y); put16(unit, o + 8, u.type);
-			put16(unit, o + 12, 0x1F); put16(unit, o + 14, 0x3F); unit[o + 16] = (uint8_t)u.owner; unit[o + 17] = (uint8_t)u.hp; unit[o + 18] = 100; unit[o + 19] = 100; }
+			put16(unit, o + 12, 0x1F); put16(unit, o + 14, 0x3F); unit[o + 16] = (uint8_t)u.owner; unit[o + 17] = (uint8_t)u.hp; unit[o + 18] = (uint8_t)u.shields; unit[o + 19] = (uint8_t)u.energy;
+			put32(unit, o + 20, (uint32_t)u.resources); put16(unit, o + 26, (uint16_t)u.flags); }
 		sc.set("UNIT", unit);
 		std::vector<uint8_t> trig(triggers.size() * 2400, 0);
 		for (size_t t = 0; t < triggers.size(); ++t) { auto& T = triggers[t]; size_t base = t * 2400;
