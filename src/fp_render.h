@@ -63,6 +63,15 @@ struct ShadowDecal {
 	double strength = 0.45;
 };
 
+// Ground-level color decals (opc_lowsprul, elevation_level <= 1: blood splatters, corpses, hatched egg shells,
+// building rubble) projected flat onto the floor surface rather than standing upright as billboards.
+struct GroundDecal {
+	double x, y, hw, hd; // world centre on floor and half-extents (world px)
+	const AnimSprite* sp = nullptr;
+	int frame = 0; bool flip = false;
+	int owner = -1; double dim = 1.0;
+};
+
 // What to highlight on top of the scene.
 struct Overlay {
 	std::vector<const unit_t*> selected;
@@ -112,6 +121,7 @@ public:
 	const std::vector<UnitView>& units() const { return units_; }
 	int extra_sprites() const { return (int)extras_.size(); }
 	int shadow_decals() const { return (int)shadows_.size(); }
+	int ground_decals() const { return (int)decals_.size(); }
 	double map_w() const { return (double)gs_.map_width; }
 	double map_h() const { return (double)gs_.map_height; }
 
@@ -171,7 +181,7 @@ public:
 	// the previous frame's position they move smoothly, at most one frame (42 ms) behind. 1 (default): exactly where the
 	// simulation has them. dt: seconds since the last call, for the fog of war's fade (default: no fade).
 	void update_units(double between = 1, double dt = 1e9) {
-		units_.clear(); extras_.clear(); shadows_.clear(); between = std::max(0.0, std::min(1.0, between));
+		units_.clear(); extras_.clear(); shadows_.clear(); decals_.clear(); between = std::max(0.0, std::min(1.0, between));
 		update_fog(dt);
 		const int bit = viewer_ >= 0 ? 1 << viewer_ : 0; ++memory_tick_;
 		auto fly_alt = [](int elev) { return 38.0 + std::max(0, std::min(10, elev - 12)) * 2.5; };
@@ -281,6 +291,31 @@ public:
 				}
 				if (un && im == sp->main_image) continue; // unit's main image (or turret main image) is already in units_
 				if (un && un->model && mod != 9 && mod != 17) continue; // 3D model replaces structural overlays; keep effect overlays (fire/shields)
+				// Ground-level remnants (opc_lowsprul, elevation_level <= 1: blood splatters, corpses, egg shells,
+				// building rubble): project flat onto the floor instead of standing upright as floating billboards.
+				if (!un && sp->elevation_level <= 1 && mod != 9 && mod != 17) {
+					int img_id = anim_id((int)im->image_type->id);
+					const AnimSprite* a = assets_.sprite(img_id);
+					if (a && im->frame_index < a->frames.size()) {
+						const auto& fr = a->frames[im->frame_index];
+						if (fr.w > 0 && fr.h > 0) {
+							bool flip = fn_.i_flag(im, image_t::flag_horizontally_flipped);
+							// StarCraft's 2D art is foreshortened vertically relative to true top-down; a mild N-S stretch
+							// keeps blood puddles, corpses and building craters naturally proportioned on the 3D ground plane.
+							const double sx_scale = 0.25, sy_scale = 0.32;
+							const bool lock_f0 = a->frames.size() <= 16 && a->frames[0].w > 0 && a->frames[0].h > 0;
+							double ref_cx = lock_f0 ? (a->frames[0].xoff + a->frames[0].w * 0.5) : (fr.xoff + fr.w * 0.5);
+							double ref_cy = lock_f0 ? (a->frames[0].yoff + a->frames[0].h * 0.5) : (fr.yoff + fr.h * 0.5);
+							double cx_off = ((fr.xoff + fr.w * 0.5) - ref_cx) * sx_scale;
+							if (flip) cx_off = -cx_off;
+							double cy_off = ((fr.yoff + fr.h * 0.5) - ref_cy) * sy_scale;
+							double hw = std::max(4.0, fr.w * sx_scale * 0.5);
+							double hd = std::max(4.0, fr.h * sy_scale * 0.5);
+							decals_.push_back({sx + cx_off + im->offset.x, sy + cy_off + im->offset.y, hw, hd, a, (int)im->frame_index, flip, sp->owner, dim});
+						}
+					}
+					continue;
+				}
 				int img_id = anim_id((int)im->image_type->id);
 				const AnimSprite* a = assets_.sprite_cached(img_id);
 				if (!a || im->frame_index >= a->frames.size()) continue;
@@ -404,11 +439,13 @@ public:
 		}
 		std::sort(opaque.begin(), opaque.end(), [](const VisItem& a, const VisItem& b) { return a.depth < b.depth; }); // near -> far
 		std::sort(trans.begin(), trans.end(), [](const VisItem& a, const VisItem& b) { return a.depth > b.depth; });   // far -> near
+		prepare_decals(cam, v);
 		prepare_shadows(cam, v);
 		prepare_models(cam, hide, v);
 
 		auto band = [&](int xa, int xb) {
 			for (int sx = xa; sx < xb; ++sx) column(cam, sx, v, fb);
+			draw_decals(cam, v, fb, xa, xb);
 			draw_shadows(cam, v, fb, xa, xb);
 			raster_models(v, fb, xa, xb);
 			// Per-band sprite depth buffer initialized from terrain+models so zbuf_ stays pristine for pick_center().
@@ -516,6 +553,7 @@ private:
 	struct VisItem { double depth, sx; int idx; uint8_t kind; }; // 0 unit sprite, 1 extra sprite, 2 standing doodad
 	struct Draw { const AnimSprite* sp; int frame; bool flip; int x0, x1, y0, y1; double wpx, hpx; };
 	struct PShadow { const ShadowDecal* dec; double depth, flh; int x0, x1, y0, y1; };
+	struct PDecal { const GroundDecal* dec; double depth, flh; int x0, x1, y0, y1; };
 	// M5: rebuilt upright art for a placed map doodad, extracted from its HD megatiles with surrounding ground keyed out.
 	struct DoodadQuad {
 		double cx, cy, base_h, w_world, h_world;
@@ -656,6 +694,102 @@ private:
 	}
 	static uint32_t pack(double r, double g, double b) { return 0xFF000000u | ((uint32_t)std::min(255.0, std::max(0.0, r)) << 16) | ((uint32_t)std::min(255.0, std::max(0.0, g)) << 8) | (uint32_t)std::min(255.0, std::max(0.0, b)); }
 
+	// Project a horizontal floor rectangle [cx-hw..cx+hw] x [cy-hd..cy+hd] at height flh onto screen bounds,
+	// clipping against the near plane d >= 2.0 so decals right beneath the camera never clip out.
+	bool project_floor_quad(const Camera& cam, const View& v, double cx, double cy, double hw, double hd, double flh,
+	                        double h_pad, int& x0, int& x1, int& y0, int& y1) const {
+		struct Pt { double u, d; };
+		const double ox[4] = {-hw, hw, hw, -hw}, oy[4] = {-hd, -hd, hd, hd};
+		Pt in[4], clipped[8];
+		for (int i = 0; i < 4; ++i) {
+			double px = cx + ox[i] - cam.x, py = cy + oy[i] - cam.y;
+			in[i] = {-px * v.diry + py * v.dirx, px * v.dirx + py * v.diry};
+		}
+		const double near_d = 2.0;
+		int n = 0;
+		for (int i = 0; i < 4; ++i) {
+			const Pt& a = in[i], &b = in[(i + 1) & 3];
+			bool ia = a.d >= near_d, ib = b.d >= near_d;
+			if (ia) clipped[n++] = a;
+			if (ia != ib) {
+				double t = (near_d - a.d) / (b.d - a.d);
+				clipped[n++] = {a.u + (b.u - a.u) * t, near_d};
+			}
+		}
+		if (n == 0) return false;
+		x0 = W_; x1 = 0; y0 = H_; y1 = 0;
+		for (int i = 0; i < n; ++i) {
+			double sx = W_ / 2.0 + clipped[i].u / clipped[i].d * v.proj;
+			double sy_lo = v.horizon + (v.eye_h - (flh + h_pad)) * v.proj / clipped[i].d;
+			double sy_hi = v.horizon + (v.eye_h - (flh - h_pad)) * v.proj / clipped[i].d;
+			x0 = std::min(x0, (int)std::floor(sx)); x1 = std::max(x1, (int)std::ceil(sx) + 1);
+			y0 = std::min(y0, (int)std::floor(std::min(sy_lo, sy_hi)));
+			y1 = std::max(y1, (int)std::ceil(std::max(sy_lo, sy_hi)) + 1);
+		}
+		if (x1 <= 0 || x0 >= W_ || y1 <= 0 || y0 >= H_) return false;
+		x0 = std::max(0, x0); x1 = std::min(W_, x1); y0 = std::max(0, y0); y1 = std::min(H_, y1);
+		return x0 < x1 && y0 < y1;
+	}
+
+	// Project visible ground-level color decals (blood splatters, corpses, rubble) once per frame.
+	void prepare_decals(const Camera& cam, const View& v) {
+		pdecals_.clear();
+		const double max_d = std::min(p_.view_dist, 1800.0);
+		for (const GroundDecal& dec : decals_) {
+			if (!dec.sp) continue;
+			double rx = dec.x - cam.x, ry = dec.y - cam.y, depth = rx * v.dirx + ry * v.diry;
+			double rad = std::hypot(dec.hw, dec.hd);
+			if (depth < -rad || depth > max_d) continue;
+			double flh = terrain_.floor_height(dec.x, dec.y);
+			int x0, x1, y0, y1;
+			if (!project_floor_quad(cam, v, dec.x, dec.y, dec.hw, dec.hd, flh, 12.0, x0, x1, y0, y1)) continue;
+			pdecals_.push_back({&dec, depth, flh, x0, x1, y0, y1});
+		}
+	}
+	void draw_decals(const Camera& cam, const View& v, uint32_t* fb, int xa, int xb) const {
+		const double inv_maxd = 1.0 / p_.view_dist, fog_from = 0.4 * p_.view_dist, inv_fog = 1.0 / (0.6 * p_.view_dist);
+		for (const PDecal& pd : pdecals_) {
+			int x0 = std::max(xa, pd.x0), x1 = std::min(xb, pd.x1);
+			if (x0 >= x1) continue;
+			const GroundDecal& dec = *pd.dec;
+			const auto& fr = dec.sp->frames[dec.frame];
+			const double d_tol = std::hypot(dec.hw, dec.hd) + 48.0, inv_2hw = 0.5 / dec.hw, inv_2hd = 0.5 / dec.hd;
+			double pc[3]; player_rgb(dec.owner, pc);
+			for (int sx = x0; sx < x1; ++sx) {
+				double camx = 2.0 * sx / W_ - 1.0, rdx = v.dirx + v.planex * camx, rdy = v.diry + v.planey * camx;
+				for (int sy = pd.y0; sy < pd.y1; ++sy) {
+					size_t i = (size_t)sy * W_ + sx;
+					float d = zbuf_[i];
+					if (d >= kFar || std::fabs(d - pd.depth) > d_tol) continue;
+					double wx = cam.x + rdx * d, wy = cam.y + rdy * d;
+					double dx = wx - dec.x, dy = wy - dec.y;
+					if (std::fabs(dx) > dec.hw || std::fabs(dy) > dec.hd) continue;
+					if (std::fabs(terrain_.floor_height(wx, wy) - pd.flh) > 24.0) continue;
+					double u = dx * inv_2hw + 0.5, vv = dy * inv_2hd + 0.5;
+					if (dec.flip) u = 1.0 - u;
+					uint8_t t[4]; int m = 0;
+					sample_smooth(*dec.sp, fr, u, vv, true, t, m);
+					if (t[3] < 12) continue;
+					double r = t[0], g = t[1], b = t[2];
+					if (dec.owner >= 0 && dec.owner < 8 && m) {
+						double km = m / 255.0, lum = (0.3 * r + 0.59 * g + 0.11 * b) / 255.0 * 1.6;
+						r = r * (1 - km) + pc[0] * lum * km;
+						g = g * (1 - km) + pc[1] * lum * km;
+						b = b * (1 - km) + pc[2] * lum * km;
+					}
+					double shade = (1.0 - 0.4 * std::min(1.0, d * inv_maxd)) * dec.dim;
+					if (d <= fog_from) {
+						r *= shade; g *= shade; b *= shade;
+					} else {
+						double f = std::min(1.0, (d - fog_from) * inv_fog), k = shade * (1.0 - f);
+						r = r * k + sky_.fog[0] * f; g = g * k + sky_.fog[1] * f; b = b * k + sky_.fog[2] * f;
+					}
+					fb[i] = alpha_blend(r, g, b, t[3], fb[i]);
+				}
+			}
+		}
+	}
+
 	// Project visible floor shadows once per frame; draw_shadows darkens terrain pixels whose world point lands in them.
 	void prepare_shadows(const Camera& cam, const View& v) {
 		pshadows_.clear();
@@ -663,22 +797,12 @@ private:
 		for (const ShadowDecal& sh : shadows_) {
 			if (!sh.sp) continue;
 			double rx = sh.x - cam.x, ry = sh.y - cam.y, depth = rx * v.dirx + ry * v.diry;
-			if (depth < -sh.hw - sh.hd || depth > max_sh) continue;
+			double rad = std::hypot(sh.hw, sh.hd);
+			if (depth < -rad || depth > max_sh) continue;
 			double flh = terrain_.floor_height(sh.x, sh.y);
-			int x0 = W_, x1 = 0, y0 = H_, y1 = 0; bool any = false;
-			for (int cy = -1; cy <= 1; cy += 2) for (int cx = -1; cx <= 1; cx += 2) {
-				double px = sh.x + cx * sh.hw - cam.x, py = sh.y + cy * sh.hd - cam.y;
-				double d = px * v.dirx + py * v.diry;
-				if (d < 2.0) d = 2.0;
-				double sx = W_ / 2.0 + (-px * v.diry + py * v.dirx) / d * v.proj;
-				double sy = v.horizon + (v.eye_h - flh) * v.proj / d;
-				x0 = std::min(x0, (int)std::floor(sx)); x1 = std::max(x1, (int)std::ceil(sx) + 1);
-				y0 = std::min(y0, (int)std::floor(sy)); y1 = std::max(y1, (int)std::ceil(sy) + 1);
-				any = true;
-			}
-			if (!any || x1 <= 0 || x0 >= W_ || y1 <= 0 || y0 >= H_) continue;
-			x0 = std::max(0, x0); x1 = std::min(W_, x1); y0 = std::max(0, y0); y1 = std::min(H_, y1);
-			pshadows_.push_back({&sh, std::max(2.0, depth), flh, x0, x1, y0, y1});
+			int x0, x1, y0, y1;
+			if (!project_floor_quad(cam, v, sh.x, sh.y, sh.hw, sh.hd, flh, 8.0, x0, x1, y0, y1)) continue;
+			pshadows_.push_back({&sh, depth, flh, x0, x1, y0, y1});
 		}
 	}
 	void draw_shadows(const Camera& cam, const View& v, uint32_t* fb, int xa, int xb) const {
@@ -1321,6 +1445,7 @@ private:
 	int W_, H_; RenderParams p_; const HdTiles* tiles_;
 	Terrain terrain_; int mw_ = 0, mh_ = 0; std::vector<uint8_t> grid_; double avg_[3] = {0, 0, 0};
 	std::vector<UnitView> units_; std::vector<ExtraSprite> extras_; std::vector<ShadowDecal> shadows_; std::vector<PShadow> pshadows_;
+	std::vector<GroundDecal> decals_; std::vector<PDecal> pdecals_;
 	std::vector<DoodadQuad> doodad_quads_;
 	std::vector<int> by_sprite_; std::vector<uint8_t> unit_sprite_;
 	std::vector<float> zbuf_; // per-pixel depth of the terrain and models (kFar for sky and fog)
