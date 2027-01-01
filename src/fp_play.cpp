@@ -82,7 +82,7 @@ static constexpr double kScopeZoom = 3.0; // the Ghost's sniper scope: the field
 
 
 struct Args {
-	std::string data, input, game_map, screenshot, weapons, models, eyelevel; bool replay = true, topdown = false, autotest = false, fullscreen = false, no_capture = false, selftest_input = false, fps = false, mission = false, director = false, no_director = false, skirmish = false, direct = true, order_move = false, no_vsync = false, model_units = false, inspect = false; int fire_rate = 200, range_pct = 200, speed_pct = 90, inspect_type = 0;
+	std::string data, input, game_map, screenshot, weapons, models, eyelevel; bool replay = true, topdown = false, autotest = false, fullscreen = false, no_capture = false, selftest_input = false, fps = false, mission = false, director = false, no_director = false, skirmish = false, direct = true, order_move = false, no_vsync = false, model_units = false, inspect = false, gallery = false, gallery_core = false; int fire_rate = 200, range_pct = 200, speed_pct = 90, inspect_type = 0;
 	int rw = 640, rh = 400, ww = 1280, wh = 800, start_frame = 0; double speed = 1.0, sens = 1.0; // sens: mouse turn/look rate (--sens)
 	race_t race = race_t::terran, enemy = race_t::protoss; bool enemy_given = false; // --enemy: the skirmish AI's race only when given (else Terran)
 	RenderParams rp;
@@ -121,6 +121,7 @@ struct Session {
 	ModelLibrary* models = nullptr; // 3D models (kept across restarts: loaded models stay cached)
 	int model_mode = Renderer::kModelsBuildings; // kept across restarts; M cycles it
 	bool inspecting = false; unit_id inspect_id{}; // --inspect: the unit the camera circles
+	bool gallery = false; xy gallery_cam{0, 0}; // --gallery: all 3 races lined up for live inspection
 	unit_t* inspected() { return inspecting && game ? game->fn().get_unit(inspect_id) : nullptr; }
 	bool eyelevel = true;                         // eye-level sprites when loaded (--eyelevel); kept across restarts, L toggles
 	void open(Assets& assets, const Args& a) {
@@ -206,7 +207,7 @@ struct Session {
 			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
 			r->set_viewer(game->owner());
 		} else if (!a.game_map.empty()) {
-			replay = false; game = std::make_unique<Game>(); game->open(a.data, a.game_map, a.race, a.enemy, 1, a.fps || a.inspect);
+			replay = false; game = std::make_unique<Game>(); game->open(a.data, a.game_map, a.race, a.enemy, 1, a.fps || a.inspect || a.gallery);
 			if (!a.record.empty() && !game->record(a.record, settings(false))) std::cerr << "cannot write the recording " << a.record << "\n";
 			if (a.inspect) { // one unit on the owner's start location (bare map: no bases, nobody to fight), facing south
 				inspecting = true; unit_t* u = game->spawn((UnitTypes)a.inspect_type, game->start_location(game->owner()), game->owner());
@@ -215,6 +216,84 @@ struct Session {
 				// a turret keeps its own heading (set_unit_heading turns one unit): turned with its hull, it stays (an idle
 				// turret steers to the hull's waypoint, here the unit's own position, which keeps a heading)
 				if (u->subunit) game->fn().set_unit_heading(u->subunit, game->fn().direction_from_index(128));
+			}
+			if (a.gallery) { // live 3-race unit showcase on the map's largest flat walkable clearing
+				gallery = true;
+				for (int p = 0; p < 8; ++p) for (int q = 0; q < 8; ++q) game->st().alliances[p][q] = 1;
+				int tw = (int)game->st().game->map_tile_width, th = (int)game->st().game->map_tile_height;
+				int best_area = 0, bx0 = 0, by0 = 0, bx1 = tw, by1 = th;
+				std::vector<int> ht(tw, 0);
+				for (int lv : {0, 1, 2}) {
+					std::fill(ht.begin(), ht.end(), 0);
+					for (int y = 1; y < th - 1; ++y) {
+						for (int x = 1; x < tw - 1; ++x) {
+							bool ok = true;
+							for (int dy = 4; dy < 32 && ok; dy += 8) for (int dx = 4; dx < 32 && ok; dx += 8) {
+								xy p{x * 32 + dx, y * 32 + dy};
+								if (!game->fn().is_walkable(p) || game->fn().get_ground_height_at(p) != lv) ok = false;
+							}
+							ht[x] = ok ? ht[x] + 1 : 0;
+						}
+						std::vector<std::pair<int, int>> stk;
+						for (int x = 1; x <= tw - 1; ++x) {
+							int cur = x < tw - 1 ? ht[x] : 0, sx = x;
+							while (!stk.empty() && stk.back().second > cur) {
+								auto [px, ph] = stk.back(); stk.pop_back();
+								int area = ph * (x - px);
+								if (area > best_area) { best_area = area; bx0 = px; by0 = y - ph + 1; bx1 = x; by1 = y + 1; }
+								sx = px;
+							}
+							stk.push_back({sx, cur});
+						}
+					}
+				}
+				int rx0 = bx0 * 32 + 48, rx1 = bx1 * 32 - 48, ry0 = by0 * 32 + 48, ry1 = by1 * 32 - 48;
+				int cx = (rx0 + rx1) / 2, rw = std::max(320, rx1 - rx0), rh = std::max(320, ry1 - ry0);
+				auto spawn_row = [&](const std::vector<int>& types, int y, int owner) {
+					int n = (int)types.size(); if (!n) return;
+					int step = std::min(76, rw / std::max(1, n));
+					int x0 = cx - (n - 1) * step / 2;
+					for (int i = 0; i < n; ++i) {
+						int x = x0 + i * step;
+						unit_t* u = game->spawn((UnitTypes)types[i], xy{x, y}, owner);
+						if (!u) u = game->spawn((UnitTypes)types[i], xy{x, y + 16}, owner);
+						if (!u) continue;
+						game->fn().set_unit_heading(u, game->fn().direction_from_index(128));
+						if (u->subunit) game->fn().set_unit_heading(u->subunit, game->fn().direction_from_index(128));
+					}
+				};
+				if (a.gallery_core) { // only the 10 Remastered-art eye-level units (front) + 4 intentionally mod-adapted units (back)
+					auto spawn_mixed = [&](const std::vector<std::pair<int, int>>& items, int y) {
+						int n = (int)items.size(); if (!n) return;
+						int step = std::min(76, rw / std::max(1, n));
+						int x0 = cx - (n - 1) * step / 2;
+						for (int i = 0; i < n; ++i) {
+							unit_t* u = game->spawn((UnitTypes)items[i].first, xy{x0 + i * step, y}, items[i].second);
+							if (!u) u = game->spawn((UnitTypes)items[i].first, xy{x0 + i * step, y + 16}, items[i].second);
+							if (!u) continue;
+							game->fn().set_unit_heading(u, game->fn().direction_from_index(128));
+							if (u->subunit) game->fn().set_unit_heading(u->subunit, game->fn().direction_from_index(128));
+						}
+					};
+					int y_orig = ry1 - std::min(150, rh / 4);
+					int y_mod  = y_orig - std::min(180, rh / 3);
+					// Front row: Original Brood War Remastered art (Terran Red, Protoss Blue, Zerg Teal)
+					spawn_mixed({{0,0}, {32,0}, {34,0}, {3,0}, {5,0}, {64,1}, {65,1}, {61,1}, {41,2}, {35,2}, {36,2}, {37,2}, {38,2}, {103,2}}, y_orig);
+					// Back row: Intentionally replaced / adapted from SC Evo mod (SCV, Vulture, Dragoon, Overlord)
+					spawn_mixed({{7,0}, {2,0}, {66,1}, {42,2}}, y_mod);
+					gallery_cam = xy{cx, y_orig + 130};
+				} else {
+					int y_terran = ry1 - std::min(120, rh / 5);
+					int y_protoss = y_terran - std::min(160, rh / 3);
+					int y_zerg = y_protoss - std::min(160, rh / 3);
+					spawn_row({7, 0, 32, 34, 1, 2, 13, 3, 5, 30}, y_terran, 0);
+					spawn_row({8, 11, 58, 9, 12}, y_terran - 56, 0);
+					spawn_row({64, 65, 66, 67, 61, 68, 63, 83}, y_protoss, 1);
+					spawn_row({69, 84, 70, 60, 72, 71}, y_protoss - 56, 1);
+					spawn_row({41, 35, 36, 37, 38, 103, 39, 46, 50, 40}, y_zerg, 2);
+					spawn_row({42, 43, 45, 44, 62, 47}, y_zerg - 56, 2);
+					gallery_cam = xy{cx, ry1 - 16};
+				}
 			}
 			if (a.fps) { fps = std::make_unique<Fps>(*game, 7, a.fire_rate, a.range_pct, a.speed_pct, a.direct); if (!fps->start()) error("FPS mode: the map has no usable start location"); }
 			r = std::make_unique<Renderer>(game->st(), game->fn(), assets, a.rw, a.rh, a.rp);
@@ -497,6 +576,8 @@ int main(int argc, char** argv) {
 		else if (k == "--eyelevel") a.eyelevel = next();
 		else if (k == "--inspect") a.inspect = true;
 		else if (k == "--inspect-unit") { a.inspect = true; a.inspect_type = atoi(next()); }
+		else if (k == "--gallery") a.gallery = true;
+		else if (k == "--gallery-core") { a.gallery = true; a.gallery_core = true; }
 		else if (k == "--eye") a.rp.eye_h = atof(next());
 		else if (k == "--level-h") a.rp.level_h = atof(next());
 		else if (k == "--fov") a.rp.fov = atof(next());
@@ -580,6 +661,7 @@ int main(int argc, char** argv) {
 		auto begin_game_view = [&]() { // live mode: possess the first worker (FPS: the hero), facing the map centre
 			if (!s.live()) return;
 			if (s.inspecting) { v.follow = nullptr; v.cam.heading = 270; v.cam.pitch = 0; return; } // inspect: the orbit places the camera
+			if (s.gallery) { v.follow = nullptr; v.cam.x = s.gallery_cam.x; v.cam.y = s.gallery_cam.y; v.cam.heading = 270; v.cam.pitch = 0; return; }
 			if (s.fps) { unit_t* h = s.fps->player(); if (h) { v.follow = h; s.game->select(h); v.cam.x = h->sprite->position.x; v.cam.y = h->sprite->position.y;
 				xy target = s.game->start_location(s.game->enemy());
 				if (s.mission) { // mission/campaign: face the nearest hostile unit (or the map centre if none)

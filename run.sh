@@ -65,7 +65,7 @@ set -- ${args[@]+"${args[@]}"}
 # --fps (and the 1v1 --host/--join): on GAME_MAP unless a map was given; the gun art/sounds come from WEAPONS_DIR when it exists.
 # --inspect (--inspect-unit ID) the same: GAME_MAP unless a map was given.
 has_input=0; fps=0; inspect=0; has_weapons=0; has_install=0; campaign=0
-for a in "$@"; do case "$a" in --replay|--map|--game|--watch|--list-campaigns) has_input=1 ;; --campaign) has_input=1; fps=1; campaign=1 ;; --fps|--host|--join) fps=1 ;; --inspect|--inspect-unit) inspect=1 ;; --weapons) has_weapons=1 ;; --install) has_install=1 ;; esac; done
+for a in "$@"; do case "$a" in --replay|--map|--game|--watch|--list-campaigns) has_input=1 ;; --campaign) has_input=1; fps=1; campaign=1 ;; --fps|--host|--join) fps=1 ;; --inspect|--inspect-unit|--gallery|--gallery-core) inspect=1 ;; --weapons) has_weapons=1 ;; --install) has_install=1 ;; esac; done
 if [ "$has_install" = 0 ] && [ -d "$SC_DIR" ] && { [ "$campaign" = 1 ] || [[ " $* " == *" --list-campaigns "* ]]; }; then set -- "$@" --install "$SC_DIR"; fi
 if { [ "$fps" = 1 ] || [ "$inspect" = 1 ]; } && [ "$has_input" = 0 ]; then
 	[ -f "$GAME_MAP" ] || { echo "run.sh: map not found: $GAME_MAP (set GAME_MAP)" >&2; exit 1; }

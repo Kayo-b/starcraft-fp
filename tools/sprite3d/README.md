@@ -613,6 +613,22 @@ sprites, reshaped for the eye-level view, with GazPrash's 2d-to-3d-voxelizer.
     415 frames) in its original weathered `model_anim.py` style (`--light 0.55,0.6 --gold none`) with the 10 underside
     weapon components shrunk to `62%` and tucked up under the chassis (`--shrink-under 0.40,0.78,0.42,0.62,0.03`),
     restoring clean open ground clearance beneath the hull (front IoU 0.693, 0 bad frames).
+- **Original Brood War ground units batch (`eyelevel-versions/v8-bw-ground`, 2027-01-01)**:
+  - Converted 4 more ground units (5 anim files) directly from StarCraft: Remastered original isometric art (0 SC2
+    mod models used; all 5 pass `relief_check.py` with **0** bad frames):
+    - **Larva (`main_036.anim`, 85f):** `eyelevel_anim.py` (`tilt 41.0°, axis -2.5`, 5/5 groups voxel IoU 0.95–0.96) +
+      `anim_tidy.py --rim-team` (PSNR 54.0 dB; 0 loose pieces, 0 specks).
+    - **Zerg Egg (`main_021.anim`, 24f):** all 24 non-directional pulsing/swelling/hatching frames warped via
+      `relief_eye.py` (`tilt 38.0°, elev 5°, k -0.72`, `JOIN 16`, `SMOOTH + BRIDGES`) with bottom-drip trim and unified
+      ground-line alignment across intact and birth/hatched frames (0 loose pieces, 0 specks).
+    - **Dark Templar (`main_129.anim`, 306f):** hybrid build at `tilt 40.5°, axis -4.0` — 12 Stand/Walk/Recovery groups
+      (`g0–1, g8–17`) via full voxel carving (`--gate 0.78`) + `anim_tidy.py`, combined with 6 glowing slash-arc groups
+      (`g2–7`) via glow-depth-inpainted relief (`k -0.70`, `D==0` psi-blade inherited from nearest valid depth) and
+      cloth-only team-colour filtering (preserves cape border on slash frames, eliminates back-leg speckles; 0 bad
+      frames).
+    - **Goliath (`main_234.anim` legs 170f + `main_235.anim` turret 187f):** legs at `tilt 42.5°, axis -6.0` (10/10
+      groups IoU 0.95–0.97) and turret at `tilt 38.0°, axis -5.5` (11/11 groups IoU 0.93–0.96, `cut_underside` seating
+      flush on the hip joint) + `anim_tidy.py --rim-team` (PSNR 55.2 / 52.4 dB; 0 loose pieces, 0 specks).
 
 ## Recommendation
 - **Dragoon: the mod's shape painted by TRELLIS from the sprite** (above) for a solid walker from every side; static
