@@ -180,6 +180,41 @@ int main(int argc, char** argv) {
 				g.fn().kill_unit(d1); g.fn().kill_unit(d2);
 			}
 			check(max_extras > 0, bwgame::format("combat produces extra sprites (bullets/impacts/overlays) for first person (peak %d)", max_extras));
+			// 5. Blood splatters / death remnants (opc_lowsprul, elevation_level <= 1) render flat on the floor, never floating above the horizon.
+			{
+				Game g2; g2.open(argv[1], argv[2], race_t::terran, race_t::zerg, 1, true);
+				Renderer rb(g2.st(), g2.fn(), assets, W, H);
+				xy s0 = g2.start_location(g2.owner());
+				unit_t* z = g2.spawn(UnitTypes::Zerg_Zergling, s0, g2.enemy());
+				Camera cb{}; bool cok = false;
+				if (z) {
+					xy zp = z->sprite->position;
+					double zh = rb.terrain().floor_height(zp.x, zp.y);
+					for (int k = 0; k < 16 && !cok; ++k) {
+						double a = k * 3.14159265358979 / 8, cx = zp.x + std::cos(a) * 85, cy = zp.y + std::sin(a) * 85;
+						if (rb.can_stand(cx, cy, 6) && std::abs(rb.terrain().floor_height(cx, cy) - zh) < 1.0) {
+							cb.x = cx; cb.y = cy; cb.heading = std::atan2(zp.y - cy, zp.x - cx) * 180 / 3.14159265358979; cb.pitch = 0; cok = true;
+						}
+					}
+				}
+				if (z && cok) {
+					rb.update_units();
+					std::vector<uint32_t> fb_base((size_t)W * H), fb_blood((size_t)W * H);
+					rb.render(cb, z, fb_base.data());
+					g2.fn().kill_unit(z);
+					for (int i = 0; i < 24; ++i) g2.step();
+					rb.update_units();
+					check(rb.ground_decals() > 0, bwgame::format("ground death/blood decals collected (%d)", rb.ground_decals()));
+					rb.render(cb, nullptr, fb_blood.data());
+					int sky_red = 0, floor_red = 0;
+					for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+						uint32_t pb = fb_base[(size_t)y * W + x], pa = fb_blood[(size_t)y * W + x];
+						int Rb = (pb >> 16) & 255, Ra = (pa >> 16) & 255, Ga = (pa >> 8) & 255, Ba = pa & 255;
+						if (Ra > Rb + 35 && Ra > Ga + 40 && Ra > Ba + 40) { if (y < H / 2) ++sky_red; else ++floor_red; }
+					}
+					check(floor_red > 15 && sky_red == 0, bwgame::format("blood splatter lies flat on the ground below the horizon (floor red px %d, above horizon %d)", floor_red, sky_red));
+				} else { check(false, "Zergling spawn for ground blood decal check"); }
+			}
 		}
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "FOGTEST FAILED" : "FOGTEST PASSED") << "\n";
