@@ -215,7 +215,7 @@ int main(int argc, char** argv) {
 					check(floor_red > 15 && sky_red == 0, bwgame::format("blood splatter lies flat on the ground below the horizon (floor red px %d, above horizon %d)", floor_red, sky_red));
 				} else { check(false, "Zergling spawn for ground blood decal check"); }
 			}
-			// 6. Grounded Zerg units (e.g., Ultralisk, Lurker, Hydralisk) plant their lowest opaque pixel on the floor with zero hover gap.
+			// 6. Grounded units across all 3 races plant their lowest opaque pixel on the floor with zero hover gap.
 			{
 				Game g3; g3.open(argv[1], argv[2], race_t::terran, race_t::zerg, 1, true);
 				Assets a3(argv[1]);
@@ -224,7 +224,11 @@ int main(int argc, char** argv) {
 				bool all_grounded = true;
 				double worst_gap = 0;
 				const double proj = (W / 2.0) / std::tan(r3.params().fov * 3.14159265358979323846 / 360.0);
-				for (UnitTypes ut : {UnitTypes::Zerg_Ultralisk, UnitTypes::Zerg_Lurker, UnitTypes::Zerg_Hydralisk, UnitTypes::Zerg_Zergling}) {
+				for (UnitTypes ut : {
+					UnitTypes::Zerg_Ultralisk, UnitTypes::Zerg_Lurker, UnitTypes::Zerg_Hydralisk, UnitTypes::Zerg_Zergling,
+					UnitTypes::Terran_Marine, UnitTypes::Terran_Ghost, UnitTypes::Terran_Goliath, UnitTypes::Terran_Siege_Tank_Tank_Mode,
+					UnitTypes::Protoss_Zealot, UnitTypes::Protoss_Dragoon, UnitTypes::Protoss_High_Templar, UnitTypes::Protoss_Reaver
+				}) {
 					unit_t* u = g3.spawn(ut, s0, g3.enemy());
 					if (!u) { all_grounded = false; continue; }
 					g3.step(); r3.update_units();
@@ -242,8 +246,6 @@ int main(int argc, char** argv) {
 						if (r3.billboard(cu, u, x0, y0, x1, y1)) {
 							double dist = std::hypot(p.x - cu.x, p.y - cu.y);
 							double floor_y = H / 2.0 + r3.params().eye_h * proj / dist;
-							// y1 is the frame bottom (which may include <=2px transparent padding below fr.bottom);
-							// it must never sit above floor_y (hovering).
 							double hover = floor_y - y1;
 							worst_gap = std::max(worst_gap, hover);
 							if (hover > 1.5) all_grounded = false;
@@ -252,7 +254,7 @@ int main(int argc, char** argv) {
 					g3.fn().kill_unit(u);
 					for (int i = 0; i < 4; ++i) g3.step();
 				}
-				check(all_grounded, bwgame::format("grounded Zerg units never hover above the floor (worst gap %.1f px)", worst_gap));
+				check(all_grounded, bwgame::format("grounded units across all 3 races never hover above the floor (worst gap %.1f px)", worst_gap));
 			}
 		}
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
