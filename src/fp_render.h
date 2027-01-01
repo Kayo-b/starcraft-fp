@@ -283,9 +283,8 @@ public:
 					if (a && im->frame_index < a->frames.size()) {
 						const auto& fr = a->frames[im->frame_index];
 						double hw = std::max(4.0, fr.w * 0.25 * 0.5), hd = std::max(4.0, fr.h * 0.25 * 0.5);
-						// In 2D, StarCraft shifts flyer shadows southward to fake height; in 3D they lie directly underneath.
-						double dx = alt > 1 ? 0.0 : im->offset.x * 0.25, dy = alt > 1 ? 0.0 : im->offset.y * 0.25;
-						shadows_.push_back({sx + dx, sy + dy, hw, hd, a, (int)im->frame_index, fn_.i_flag(im, image_t::flag_horizontally_flipped), alt > 1 ? 0.32 : 0.44});
+						// In 2D, StarCraft shifts flyer and hovering-unit shadows southward to fake height; in 3D shadows lie directly underneath.
+						shadows_.push_back({sx, sy, hw, hd, a, (int)im->frame_index, fn_.i_flag(im, image_t::flag_horizontally_flipped), alt > 1 ? 0.32 : 0.44});
 					}
 					continue;
 				}
@@ -1251,15 +1250,16 @@ private:
 		if (un.turret_of >= 0 && !hs) d.sp = nullptr;
 		double base = v.horizon + (v.eye_h - (fh + un.altitude)) * v.proj / depth; // the floor (or flyer altitude) the unit stands on
 		if (d.sp) {
-			// The art stands on the floor at the unit's position: the sprite's median frame bottom is its ground line,
-			// the same for all frames so animations do not bob. (The original renderer centres the box on the
-			// position; drawn upright, that sinks the lower half of the art into the floor.)
+			// Grounded units anchor each frame's lowest opaque pixel (fr.bottom) onto the floor so differences across
+			// directions, animations (idle/walk/burrow/death) or transparent bottom padding never leave units hovering.
+			// Flying units keep the sprite-wide median ground line so they do not jitter in mid-air.
 			const auto& fr = d.sp->frames[d.frame];
 			const double sf = 0.25; // HD pixels are 4x SD
 			// horizontal anchor offset (world px); a mirrored frame sits at the mirror of its place in the box, as the original
 			// draws it (box_w - xoff - w): a Siege Tank turret's picture is up to 7 px ahead of its pivot (the barrels)
 			double cx = (fr.xoff + fr.w / 2.0 - d.sp->box_w / 2.0) * sf; if (d.flip) cx = -cx;
-			double top = (fr.yoff - d.sp->ground) * sf;                  // frame top relative to the ground (negative = above)
+			int gline = un.altitude <= 0 ? fr.bottom : d.sp->ground;
+			double top = (fr.yoff - gline) * sf;                         // frame top relative to the ground (negative = above)
 			if (hs) { // a turret: its box centre on the hull's box centre plus the turret offset, as the original composes them,
 				// for the hull frame drawn here (seen from this camera, not from the original's): OpenBW's offset table, or at
 				// eye level the hull's turret point in 3D seen from 5 degrees (turret_point)
@@ -1278,7 +1278,8 @@ private:
 					if (hflip) ox = -ox;
 				} else if (turret_lo(hull.itype, hframe, ox, oy)) { if (hflip) ox = -ox; }
 				cx += ox;
-				top = (hs->box_h / 2.0 - hs->ground) * sf + oy + (fr.yoff - d.sp->box_h / 2.0) * sf;
+				int hg = (un.altitude <= 0 && hframe >= 0 && hframe < (int)hs->frames.size()) ? hs->frames[hframe].bottom : hs->ground;
+				top = (hs->box_h / 2.0 - hg) * sf + oy + (fr.yoff - d.sp->box_h / 2.0) * sf;
 			}
 			double bot = top + fr.h * sf;                                // frame bottom relative to ground
 			d.wpx = fr.w * sf * v.proj / depth; d.hpx = fr.h * sf * v.proj / depth;

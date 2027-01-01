@@ -74,7 +74,7 @@ struct HdTiles {
 // {u32 dds_offset, u32 dds_size, u16 tex_w, u16 tex_h}. Frame record (16 B): u16 x, u16 y, i16 xoff, i16 yoff, u16 w, u16 h.
 // Layer 0 ("diffuse") is DXT5 (128-byte DDS header + blocks).
 struct AnimSprite {
-	struct Frame { int x, y, xoff, yoff, w, h; };
+	struct Frame { int x, y, xoff, yoff, w, h, bottom; };
 	std::vector<uint8_t> raw; std::vector<Frame> frames;
 	size_t diffuse = 0, teamcolor_off = 0; int tex_w = 0, tex_h = 0, box_w = 0, box_h = 0; bool ok = false;
 	int tilt10 = 0; // eye-level files (tools/sprite3d/eyelevel_anim.py): the original art's camera tilt, 0.1 deg (u16 @ record+2)
@@ -103,12 +103,37 @@ struct AnimSprite {
 				teamcolor_off = toff + 128;
 		}
 		for (unsigned i = 0; i < nf; ++i) { size_t o = ft + i * 16;
-			frames.push_back({(int)u16(raw, o), (int)u16(raw, o + 2), (int16_t)u16(raw, o + 4), (int16_t)u16(raw, o + 6), (int)u16(raw, o + 8), (int)u16(raw, o + 10)}); }
-		std::vector<int> bottoms; for (auto& f : frames) bottoms.push_back(f.yoff + f.h);
-		std::nth_element(bottoms.begin(), bottoms.begin() + bottoms.size() / 2, bottoms.end()); ground = bottoms[bottoms.size() / 2];
+			int fx = (int)u16(raw, o), fy = (int)u16(raw, o + 2), xo = (int16_t)u16(raw, o + 4), yo = (int16_t)u16(raw, o + 6), fw = (int)u16(raw, o + 8), fh = (int)u16(raw, o + 10);
+			int bot = yo + fh;
+			if (fw > 0 && fh > 0) {
+				for (int ry = fh - 1; ry >= 0; --ry) {
+					bool hit = false;
+					for (int rx = 0; rx < fw; ++rx) { if (alpha_at(fx + rx, fy + ry) >= 128) { hit = true; break; } }
+					if (hit) { bot = yo + ry + 1; break; }
+				}
+			}
+			frames.push_back({fx, fy, xo, yo, fw, fh, bot});
+		}
+		std::vector<int> bottoms; for (auto& f : frames) if (f.w > 0 && f.h > 0) bottoms.push_back(f.bottom);
+		if (!bottoms.empty()) { std::nth_element(bottoms.begin(), bottoms.begin() + bottoms.size() / 2, bottoms.end()); ground = bottoms[bottoms.size() / 2]; }
+		else ground = box_h;
 		return ok = true;
 	}
 	bool has_teamcolor() const { return teamcolor_off != 0; }
+	// Alpha channel of texel (x,y) in the diffuse DXT5 atlas (0..255).
+	int alpha_at(int x, int y) const {
+		if (x < 0 || y < 0 || x >= tex_w || y >= tex_h) return 0;
+		const uint8_t* blk = &raw[diffuse + ((size_t)(y / 4) * (tex_w / 4) + (x / 4)) * 16];
+		int a0 = blk[0], a1 = blk[1];
+		uint64_t ab = 0; for (int i = 0; i < 6; ++i) ab |= (uint64_t)blk[2 + i] << (8 * i);
+		int ai = (ab >> (3 * ((y & 3) * 4 + (x & 3)))) & 7;
+		if (ai == 0) return a0;
+		if (ai == 1) return a1;
+		if (a0 > a1) return ((8 - ai) * a0 + (ai - 1) * a1) / 7;
+		if (ai == 6) return 0;
+		if (ai == 7) return 255;
+		return ((6 - ai) * a0 + (ai - 1) * a1) / 5;
+	}
 	// Player-colour mask strength 0..255 at atlas texel (x,y) (0 when the sprite has no teamcolor layer).
 	int team_mask(int x, int y) const {
 		if (!teamcolor_off || x < 0 || y < 0 || x >= tex_w || y >= tex_h) return 0;

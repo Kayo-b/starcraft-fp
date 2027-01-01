@@ -215,6 +215,45 @@ int main(int argc, char** argv) {
 					check(floor_red > 15 && sky_red == 0, bwgame::format("blood splatter lies flat on the ground below the horizon (floor red px %d, above horizon %d)", floor_red, sky_red));
 				} else { check(false, "Zergling spawn for ground blood decal check"); }
 			}
+			// 6. Grounded Zerg units (e.g., Ultralisk, Lurker, Hydralisk) plant their lowest opaque pixel on the floor with zero hover gap.
+			{
+				Game g3; g3.open(argv[1], argv[2], race_t::terran, race_t::zerg, 1, true);
+				Assets a3(argv[1]);
+				Renderer r3(g3.st(), g3.fn(), a3, W, H);
+				xy s0 = g3.start_location(g3.owner());
+				bool all_grounded = true;
+				double worst_gap = 0;
+				const double proj = (W / 2.0) / std::tan(r3.params().fov * 3.14159265358979323846 / 360.0);
+				for (UnitTypes ut : {UnitTypes::Zerg_Ultralisk, UnitTypes::Zerg_Lurker, UnitTypes::Zerg_Hydralisk, UnitTypes::Zerg_Zergling}) {
+					unit_t* u = g3.spawn(ut, s0, g3.enemy());
+					if (!u) { all_grounded = false; continue; }
+					g3.step(); r3.update_units();
+					xy p = u->sprite->position;
+					double fh = r3.terrain().floor_height(p.x, p.y);
+					Camera cu{}; bool ok = false;
+					for (int k = 0; k < 16 && !ok; ++k) {
+						double ang = k * 3.14159265358979 / 8, cx = p.x + std::cos(ang) * 90, cy = p.y + std::sin(ang) * 90;
+						if (r3.can_stand(cx, cy, 6) && std::abs(r3.terrain().floor_height(cx, cy) - fh) < 1.0) {
+							cu.x = cx; cu.y = cy; cu.heading = std::atan2(p.y - cy, p.x - cx) * 180 / 3.14159265358979; cu.pitch = 0; ok = true;
+						}
+					}
+					if (ok) {
+						int x0, y0, x1, y1;
+						if (r3.billboard(cu, u, x0, y0, x1, y1)) {
+							double dist = std::hypot(p.x - cu.x, p.y - cu.y);
+							double floor_y = H / 2.0 + r3.params().eye_h * proj / dist;
+							// y1 is the frame bottom (which may include <=2px transparent padding below fr.bottom);
+							// it must never sit above floor_y (hovering).
+							double hover = floor_y - y1;
+							worst_gap = std::max(worst_gap, hover);
+							if (hover > 1.5) all_grounded = false;
+						} else all_grounded = false;
+					}
+					g3.fn().kill_unit(u);
+					for (int i = 0; i < 4; ++i) g3.step();
+				}
+				check(all_grounded, bwgame::format("grounded Zerg units never hover above the floor (worst gap %.1f px)", worst_gap));
+			}
 		}
 	} catch (const std::exception& e) { std::cout << "ERROR: " << e.what() << "\n"; return 1; }
 	std::cout << (failures ? "FOGTEST FAILED" : "FOGTEST PASSED") << "\n";
