@@ -19,6 +19,8 @@ Status: **prototype v0.4**. First-person view over OpenBW state with Remastered 
     ./run.sh --game MAP               # live RTS-style sandbox: possess a unit, give orders
     ./run.sh --host / --join HOST     # 1v1 over the network: a hero and a base each (see Multiplayer below)
     ./run.sh --inspect                # one Marine standing on GAME_MAP, the camera circling it (--inspect-unit ID: another unit)
+    ./run.sh --gallery-core           # live 3-race showcase of the original-art + intentionally mod-adapted eye-level units
+    ./studio.sh                       # launch StarCraft FP Studio (local web tool for maps, missions, triggers, sprites & assets)
     ./run.sh --replay FILE            # another replay;  --map FILE loads a map with neutral units only
     ./run.sh --topdown                # start in the top-down view (V switches between it and first person, in every mode)
 
@@ -255,6 +257,13 @@ the frame it took effect, and the state hash after every frame: playback runs th
 state differs (none seen in the tests). About 13 bytes a frame (~400 KB for 20 minutes). It needs the map file it was made on
 (checked; `--game MAP` if it has moved) and the same version of this program. The single-player `--selftest-input` changes its game
 outside the command stream (it spawns enemies), so a recording of it does not play back.
+
+### StarCraft FP Studio (`./studio.sh`)
+A local browser-based development tool (`tools/studio/`, `tools/fp_studio_cli.cpp`, running on `http://127.0.0.1:7749`) for creating and modifying scenarios, missions, and eye-level sprites:
+- **Level & Terrain Editor**: open any stock `.scm`/`.scx` map (saved safely into `out/missions/`) or create a new blank map from scratch on any of the 8 StarCraft tilesets (64×64..192×192), paint megatile terrain (`MTXM`/`TILE` brushes categorized by ground elevation, cliffs, ramps, doodads, and water/lava), overlay the OpenBW walkability/heightmap, place/drag units, buildings, and named locations (`FP Hero`, `FP Squad`, patrol/evac zones) with optional `MapProbe` snapping, and drop an **FP Camera Pin** to render live 3D first-person previews via `fp_view`.
+- **Mission & Trigger Editor**: configure players, forces, and starting researched techs; build StarCraft triggers (all 23 conditions and 57 actions supported by `fp_mission.h`) with a dedicated **`fp:` directive builder** (`grant`, `cooldown`, `fire_rate`, `range`, `damage`, `heal`, `hunt`, `hold`) and live OpenBW validation; start from ready-to-play templates (`Blank`, `Spec-Ops Ghost Raid`, `Squad Assault`).
+- **Assets & Sprites Workshop**: browse all 3 races' units and buildings with provenance badges (`BW Eye-Level`, `Mod Adapted`, `SC2 Mod Exp`, `Top-Down Only`, `3D Model`), spin an interactive 17-direction turntable across animation poses and layers (`diffuse`, `teamcolor`, `ao_depth`, `normal`), run `eyelevel_anim.py` / `anim_tidy.py` / `relief_check.py` with live streaming logs and version rollback (`../starcraft-data/eyelevel-versions/`), render 4-angle in-game previews, and edit individual frames/team masks losslessly via `anim_frames.py` (preserving untouched 4×4 DXT blocks byte-for-byte, with Aseprite folder round-trip).
+- **Playtest & Diagnostics**: one-click launch of the active map in `fp_play` (`--mission`, `--game`, `--skirmish`), `--inspect-unit`, or `--gallery-core`.
 
 ### Inspect (`--game MAP --inspect`)
 One unit (a Marine; `--inspect-unit ID` for another units.dat id) stands on your start location on a bare map, and the camera circles
